@@ -40,6 +40,19 @@ defmodule SootCore.SerialSchemeTest do
              SootCore.SerialScheme.validate(scheme, "ACME-EU-WIDGET-XXXX-000001")
   end
 
+  test "validate requires zero-padded components of the scheme's widths", %{tenant: t} do
+    scheme = Factories.fresh_scheme!(t.id, prefix: "ACME-EU-WIDGET")
+
+    assert {:error, :wrong_component_width} =
+             SootCore.SerialScheme.validate(scheme, "ACME-EU-WIDGET-1-000001")
+
+    assert {:error, :wrong_component_width} =
+             SootCore.SerialScheme.validate(scheme, "ACME-EU-WIDGET-0001-1")
+
+    assert {:error, :invalid_numeric_component} =
+             SootCore.SerialScheme.validate(scheme, "ACME-EU-WIDGET-+001-000001")
+  end
+
   test "generate refuses to overflow widths", %{tenant: t} do
     scheme = Factories.fresh_scheme!(t.id, prefix: "ACME")
     assert {:error, :batch_overflow} = SootCore.SerialScheme.generate(scheme, 99_999, 1)

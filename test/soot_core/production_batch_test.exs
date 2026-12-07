@@ -20,7 +20,7 @@ defmodule SootCore.ProductionBatchTest do
     """
 
     assert {:ok, %{inserted: 3, errors: []}} =
-             SootCore.ProductionBatch.import_csv(b.id, csv, authorize?: false)
+             SootCore.ProductionBatch.import_csv(b.id, csv)
 
     {:ok, devices} = SootCore.Device.for_tenant(t.id, authorize?: false)
     assert length(devices) == 3
@@ -37,7 +37,22 @@ defmodule SootCore.ProductionBatchTest do
     """
 
     assert {:ok, %{inserted: 2, errors: [{3, _reason}]}} =
-             SootCore.ProductionBatch.import_csv(b.id, csv, authorize?: false)
+             SootCore.ProductionBatch.import_csv(b.id, csv)
+  end
+
+  test "import_csv reports a row with undecodable metadata instead of raising", %{batch: b} do
+    csv = """
+    serial,metadata
+    ACME-EU-WIDGET-0001-000001,not-json
+    ACME-EU-WIDGET-0001-000002,
+    """
+
+    assert {:ok, %{inserted: 1, errors: [{2, :invalid_metadata}]}} =
+             SootCore.ProductionBatch.import_csv(b.id, csv)
+  end
+
+  test "import_csv rejects an empty blob", %{batch: b} do
+    assert {:error, :empty_csv} = SootCore.ProductionBatch.import_csv(b.id, "")
   end
 
   test "import_csv parses metadata json column", %{tenant: t, batch: b} do
@@ -48,7 +63,7 @@ defmodule SootCore.ProductionBatchTest do
         ~s(ACME-EU-WIDGET-0001-000001,widget-v2,"{""line"":""A""}") <> "\n"
 
     assert {:ok, %{inserted: 1, errors: []}} =
-             SootCore.ProductionBatch.import_csv(b.id, csv, authorize?: false)
+             SootCore.ProductionBatch.import_csv(b.id, csv)
 
     {:ok, [dev]} = SootCore.Device.for_tenant(t.id, authorize?: false)
     assert dev.metadata == %{"line" => "A"}

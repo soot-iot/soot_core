@@ -117,8 +117,9 @@ defmodule SootCore.SerialScheme do
   end
 
   @doc """
-  Validate that a serial conforms to a scheme. Equivalent to a successful
-  `parse/2` plus a check-digit verification.
+  Validate that a serial conforms to a scheme: the prefix matches, the
+  batch and sequence components are digits of exactly the scheme's widths,
+  and the check digit (if the scheme has one) is correct.
   """
   @spec validate(t(), String.t()) :: :ok | {:error, term()}
   def validate(scheme, serial) do
@@ -129,30 +130,39 @@ defmodule SootCore.SerialScheme do
   end
 
   defp do_parse(scheme, [batch_str, seq_str], _full) when scheme.check_digit == :none do
-    with {batch, ""} <- Integer.parse(batch_str),
-         {seq, ""} <- Integer.parse(seq_str) do
+    with {:ok, batch} <- parse_component(batch_str, scheme.batch_width),
+         {:ok, seq} <- parse_component(seq_str, scheme.sequence_width) do
       {:ok, %{batch: batch, sequence: seq}}
-    else
-      _ -> {:error, :invalid_numeric_component}
     end
   end
 
   defp do_parse(scheme, [batch_str, seq_str, check_str], full)
        when scheme.check_digit == :luhn do
-    with {batch, ""} <- Integer.parse(batch_str),
-         {seq, ""} <- Integer.parse(seq_str),
-         {check, ""} <- Integer.parse(check_str),
-         base <- String.replace_suffix(full, "-" <> check_str, ""),
-         expected <- luhn_check(base),
-         true <- check == expected || {:error, :invalid_check_digit} do
-      {:ok, %{batch: batch, sequence: seq}}
-    else
-      {:error, _} = err -> err
-      _ -> {:error, :invalid_numeric_component}
+    with {:ok, batch} <- parse_component(batch_str, scheme.batch_width),
+         {:ok, seq} <- parse_component(seq_str, scheme.sequence_width),
+         {:ok, check} <- parse_component(check_str, 1) do
+      base = String.replace_suffix(full, "-" <> check_str, "")
+
+      if check == luhn_check(base) do
+        {:ok, %{batch: batch, sequence: seq}}
+      else
+        {:error, :invalid_check_digit}
+      end
     end
   end
 
   defp do_parse(_scheme, _parts, _full), do: {:error, :malformed}
+
+  # A component is exactly `width` ASCII digits, zero-padded.
+  defp parse_component(str, width) do
+    cond do
+      str == "" or not digits?(str) -> {:error, :invalid_numeric_component}
+      byte_size(str) != width -> {:error, :wrong_component_width}
+      true -> {:ok, String.to_integer(str)}
+    end
+  end
+
+  defp digits?(str), do: for(<<c <- str>>, c not in ?0..?9, do: c) == []
 
   defp check_extra(:none), do: 0
   defp check_extra(:luhn), do: 1
@@ -162,7 +172,7 @@ defmodule SootCore.SerialScheme do
   end
 
   defp check_width(value, width, error) do
-    if value >= :math.pow(10, width) do
+    if value >= Integer.pow(10, width) do
       {:error, error}
     else
       :ok
@@ -189,6 +199,7 @@ defmodule SootCore.SerialScheme do
   defp luhn_step(d, i) when rem(i, 2) == 0 and d * 2 > 9, do: d * 2 - 9
   defp luhn_step(d, i) when rem(i, 2) == 0, do: d * 2
   defp luhn_step(d, _i), do: d
+
   # Default policies (POLICY-SPEC §4.1).
   policies do
     bypass actor_attribute_equals(:role, :admin) do

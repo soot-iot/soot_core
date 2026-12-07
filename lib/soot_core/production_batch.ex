@@ -44,7 +44,16 @@ defmodule SootCore.ProductionBatch do
     * `metadata`  — optional; JSON-encoded map.
 
   Returns `{:ok, %{inserted: count, errors: [...]}}`. Rows that fail
-  validation are skipped; their error is included in `errors`.
+  validation are skipped; their error is included in `errors` as
+  `{line_number, reason}`. An empty blob (no header row) returns
+  `{:error, :empty_csv}`.
+
+  Options:
+
+    * `:default_model` — model for rows where neither the row nor the
+      batch names one.
+
+  The import always runs as the `:batch_provisioner` system actor.
   """
   @spec import_csv(String.t(), String.t(), keyword()) ::
           {:ok, %{inserted: non_neg_integer(), errors: [{integer(), term()}]}}
@@ -57,11 +66,8 @@ defmodule SootCore.ProductionBatch do
 
     with {:ok, batch} <- Ash.get(batch_module, batch_id, actor: actor),
          {:ok, scheme} <-
-           Ash.get(scheme_module, batch.serial_scheme_id, actor: actor) do
-      [header | rows] =
-        csv_blob
-        |> __MODULE__.CSV.parse_string(skip_headers: false)
-
+           Ash.get(scheme_module, batch.serial_scheme_id, actor: actor),
+         [header | rows] <- __MODULE__.CSV.parse_string(csv_blob, skip_headers: false) do
       header = Enum.map(header, &String.trim/1)
 
       result =
@@ -72,6 +78,9 @@ defmodule SootCore.ProductionBatch do
         end)
 
       {:ok, %{result | errors: Enum.reverse(result.errors)}}
+    else
+      [] -> {:error, :empty_csv}
+      {:error, _} = error -> error
     end
   end
 
@@ -80,7 +89,8 @@ defmodule SootCore.ProductionBatch do
 
     with {:ok, serial} <- fetch_required(row_map, "serial"),
          :ok <- SootCore.SerialScheme.validate(scheme, serial),
-         attrs <- build_attrs(batch, scheme, row_map, serial, opts),
+         {:ok, metadata} <- decode_metadata(Map.get(row_map, "metadata")),
+         attrs = build_attrs(batch, scheme, row_map, metadata, opts),
          {:ok, _device} <-
            device_module.create_unprovisioned(
              batch.tenant_id,
@@ -103,14 +113,16 @@ defmodule SootCore.ProductionBatch do
     end
   end
 
-  defp build_attrs(batch, scheme, row, _serial, opts) do
-    metadata =
-      case Map.get(row, "metadata") do
-        nil -> %{}
-        "" -> %{}
-        json -> Jason.decode!(json)
-      end
+  defp decode_metadata(blank) when blank in [nil, ""], do: {:ok, %{}}
 
+  defp decode_metadata(json) do
+    case Jason.decode(json) do
+      {:ok, %{} = metadata} -> {:ok, metadata}
+      _ -> {:error, :invalid_metadata}
+    end
+  end
+
+  defp build_attrs(batch, scheme, row, metadata, opts) do
     %{
       batch_id: batch.id,
       serial_scheme_id: scheme.id,
