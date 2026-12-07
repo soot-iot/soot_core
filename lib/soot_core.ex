@@ -19,7 +19,7 @@ defmodule SootCore do
         tenant: MyApp.Tenant,
         device: MyApp.Device,
         device_shadow: MyApp.DeviceShadow,
-        enrollment_token: MyApp.EnrollmentToken,
+        enrollment_token: MyApp.DeviceEnrollmentToken,
         serial_scheme: MyApp.SerialScheme,
         production_batch: MyApp.ProductionBatch
 

@@ -15,7 +15,7 @@ defmodule SootCore.DefaultPolicies do
   fragments, so there is exactly one definition:
 
       use Ash.Resource,
-        domain: SootCore.Domain,
+        domain: MyApp.Fleet,
         data_layer: AshPostgres.DataLayer,
         authorizers: [Ash.Policy.Authorizer],
         extensions: [SootCore.Resource.Tenant],

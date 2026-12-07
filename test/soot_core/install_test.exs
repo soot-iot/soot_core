@@ -6,38 +6,32 @@ defmodule Mix.Tasks.SootCore.InstallTest do
   # Igniter evaluates the consumer project's `config/config.exs` into
   # the live `Application` env so installer steps can inspect it.
   # That means our "register the six modules" step leaks
-  # `Test.Tenant`, `Test.EnrollmentToken`, etc. into the soot_core app
-  # env for the rest of this test run, which breaks any subsequent
+  # `Test.Tenant`, `Test.Certificate`, etc. into the soot_core and
+  # ash_pki app env for the rest of this test run, which breaks any subsequent
   # test that resolves `SootCore.<resource>()` (e.g. plug/enroll_test).
   # Snapshot the relevant keys before each test and restore on exit.
+  @leaked_env [
+    soot_core: [
+      :tenant,
+      :serial_scheme,
+      :production_batch,
+      :device,
+      :device_shadow,
+      :enrollment_token
+    ],
+    ash_pki: [:certificate_authority, :certificate, :revocation_list, :enrollment_token]
+  ]
+
   setup do
     snapshot =
-      for key <- [
-            :tenant,
-            :serial_scheme,
-            :production_batch,
-            :device,
-            :device_shadow,
-            :enrollment_token
-          ],
-          {:ok, value} <- [Application.fetch_env(:soot_core, key)],
-          do: {key, value}
+      for {app, keys} <- @leaked_env,
+          key <- keys,
+          {:ok, value} <- [Application.fetch_env(app, key)],
+          do: {app, key, value}
 
     on_exit(fn ->
-      for key <- [
-            :tenant,
-            :serial_scheme,
-            :production_batch,
-            :device,
-            :device_shadow,
-            :enrollment_token
-          ] do
-        Application.delete_env(:soot_core, key)
-      end
-
-      for {key, value} <- snapshot do
-        Application.put_env(:soot_core, key, value)
-      end
+      for {app, keys} <- @leaked_env, key <- keys, do: Application.delete_env(app, key)
+      for {app, key, value} <- snapshot, do: Application.put_env(app, key, value)
     end)
 
     :ok
@@ -90,14 +84,68 @@ defmodule Mix.Tasks.SootCore.InstallTest do
   end
 
   describe "domain registration" do
-    test "registers SootCore.Domain in operator's :ash_domains" do
+    test "generates the Fleet domain listing the six resources" do
+      result =
+        project_with_router()
+        |> Igniter.compose_task("soot_core.install", [])
+
+      content = Rewrite.Source.get(result.rewrite.sources["lib/test/fleet.ex"], :content)
+
+      assert content =~ "defmodule Test.Fleet"
+      assert content =~ "use Ash.Domain, otp_app: :test"
+
+      for resource <-
+            ~w(Tenant SerialScheme ProductionBatch Device DeviceShadow DeviceEnrollmentToken) do
+        assert content =~ ~r/resource\(?\s*Test\.#{resource}\b/
+      end
+    end
+
+    # A resource that is not listed in a registered domain gets no
+    # migrations from `mix ash.codegen`.
+    test "registers the Fleet domain, not SootCore.Domain, in :ash_domains" do
       result =
         project_with_router()
         |> Igniter.compose_task("soot_core.install", [])
 
       diff = diff(result, only: "config/config.exs")
-      assert diff =~ "SootCore.Domain"
       assert diff =~ "ash_domains:"
+      assert diff =~ "Test.Fleet"
+      refute diff =~ "SootCore.Domain"
+    end
+
+    test "composes ash_pki.install: the application's PKI resources exist and are registered" do
+      result =
+        project_with_router()
+        |> Igniter.compose_task("soot_core.install", [])
+
+      assert_creates(result, "lib/test/certificate.ex")
+      assert_creates(result, "lib/test/certificate_authority.ex")
+
+      diff = diff(result, only: "config/config.exs")
+      assert diff =~ "certificate: Test.Certificate"
+    end
+
+    test "the device token does not collide with ash_pki's EnrollmentToken" do
+      result =
+        project_with_router()
+        |> Igniter.compose_task("ash_pki.install", [])
+        |> Igniter.compose_task("soot_core.install", [])
+
+      pki = Rewrite.Source.get(result.rewrite.sources["lib/test/enrollment_token.ex"], :content)
+      assert pki =~ "AshPki.Resource.EnrollmentToken"
+
+      ours =
+        Rewrite.Source.get(
+          result.rewrite.sources["lib/test/device_enrollment_token.ex"],
+          :content
+        )
+
+      assert ours =~ "defmodule Test.DeviceEnrollmentToken"
+      assert ours =~ "SootCore.Resource.EnrollmentToken"
+
+      diff = diff(result, only: "config/config.exs")
+      assert diff =~ "enrollment_token: Test.DeviceEnrollmentToken"
+      assert diff =~ "enrollment_token: Test.EnrollmentToken"
     end
 
     test "sets Ash's string length counting, which Ash >= 3.39 requires" do
@@ -115,7 +163,7 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       project_with_router()
       |> Igniter.compose_task("soot_core.install", [])
       |> assert_has_patch(".formatter.exs", """
-      + |  import_deps: [:soot_core]
+      + |  import_deps: [:ash_pki, :soot_core]
       """)
     end
   end
@@ -129,7 +177,8 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       diff = diff(result, only: "lib/test_web/router.ex")
       assert diff =~ "pipeline :device_mtls"
       assert diff =~ "AshPki.Plug.MTLS"
-      assert diff =~ "require_known_certificate: true"
+      # ... authenticating against the application's own certificates.
+      assert diff =~ "certificate: Test.Certificate"
     end
 
     test "adds /enroll forward to the :device_mtls scope" do
@@ -211,7 +260,7 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       "lib/test/production_batch.ex",
       "lib/test/device.ex",
       "lib/test/device_shadow.ex",
-      "lib/test/enrollment_token.ex"
+      "lib/test/device_enrollment_token.ex"
     ]
 
     @resource_keys [
@@ -222,6 +271,9 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       :device_shadow,
       :enrollment_token
     ]
+
+    defp generated_name(:enrollment_token), do: "DeviceEnrollmentToken"
+    defp generated_name(key), do: key |> Atom.to_string() |> Macro.camelize()
 
     defp policies(resource) do
       resource
@@ -283,7 +335,7 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       assert content =~ "defmodule Test.Tenant"
       assert content =~ "use Ash.Resource"
       assert content =~ "otp_app: :test"
-      assert content =~ "domain: SootCore.Domain"
+      assert content =~ "domain: Test.Fleet"
       assert content =~ "data_layer: AshPostgres.DataLayer"
       assert content =~ "extensions: [SootCore.Resource.Tenant]"
       assert content =~ ~s|table("tenants")|
@@ -362,11 +414,11 @@ defmodule Mix.Tasks.SootCore.InstallTest do
         project_with_router()
         |> Igniter.compose_task("soot_core.install", [])
 
-      content = generated_source(result, "lib/test/enrollment_token.ex")
+      content = generated_source(result, "lib/test/device_enrollment_token.ex")
 
-      assert content =~ "defmodule Test.EnrollmentToken"
+      assert content =~ "defmodule Test.DeviceEnrollmentToken"
       assert content =~ "SootCore.Resource.EnrollmentToken"
-      assert content =~ ~s|table("enrollment_tokens")|
+      assert content =~ ~s|table("device_enrollment_tokens")|
       refute content =~ "soot_core do"
     end
 
@@ -401,16 +453,24 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       prefix = "SootCoreGenerated#{System.unique_integer([:positive])}"
 
       source =
-        Enum.map_join(@resource_files, "\n", fn path ->
+        Enum.map_join(@resource_files ++ ["lib/test/fleet.ex"], "\n", fn path ->
           content = generated_source(result, path)
-          assert content =~ "data_layer: AshPostgres.DataLayer"
-          assert content =~ ~r/\n  postgres do\n.*?\n  end\n/s
+
+          if path != "lib/test/fleet.ex" do
+            assert content =~ "data_layer: AshPostgres.DataLayer"
+            assert content =~ ~r/\n  postgres do\n.*?\n  end\n/s
+          end
 
           content
           |> String.replace("data_layer: AshPostgres.DataLayer", "data_layer: Ash.DataLayer.Ets")
           |> String.replace(~r/\n  postgres do\n.*?\n  end\n/s, "\n")
           |> String.replace(~r/\bTest\./, prefix <> ".")
           |> String.replace("otp_app: :test", "otp_app: :soot_core")
+          # The throwaway domain is in nobody's `:ash_domains`.
+          |> String.replace(
+            "use Ash.Domain, otp_app: :soot_core",
+            "use Ash.Domain, otp_app: :soot_core, validate_config_inclusion?: false"
+          )
         end)
 
       compiled = source |> Code.compile_string() |> Keyword.keys()
@@ -432,7 +492,7 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       }
 
       for key <- @resource_keys do
-        generated = Module.concat(prefix, key |> Atom.to_string() |> Macro.camelize())
+        generated = Module.concat(prefix, generated_name(key))
         lib = Map.fetch!(library, key)
         assert generated in compiled
 
@@ -441,6 +501,19 @@ defmodule Mix.Tasks.SootCore.InstallTest do
         assert policies(generated) == policies(lib), "policies of #{key} drifted"
 
         assert action_names(generated) == action_names(lib), "actions of #{key} drifted"
+      end
+
+      # Every generated resource is listed in the generated domain.
+      domain = Module.concat(prefix, "Fleet")
+      assert domain in compiled
+
+      assert Enum.sort(Ash.Domain.Info.resources(domain)) ==
+               Enum.sort(
+                 for key <- @resource_keys, do: Module.concat(prefix, generated_name(key))
+               )
+
+      for key <- @resource_keys do
+        assert Ash.Resource.Info.domain(Module.concat(prefix, generated_name(key))) == domain
       end
 
       generated_device = Module.concat(prefix, "Device")
@@ -468,7 +541,7 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       assert diff =~ "production_batch: Test.ProductionBatch"
       assert diff =~ "device: Test.Device"
       assert diff =~ "device_shadow: Test.DeviceShadow"
-      assert diff =~ "enrollment_token: Test.EnrollmentToken"
+      assert diff =~ "enrollment_token: Test.DeviceEnrollmentToken"
     end
 
     test "running the installer twice does not churn lib/test/tenant.ex" do

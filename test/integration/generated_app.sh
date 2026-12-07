@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# End-to-end check of `mix soot_core.install` against a freshly generated
+# application on Postgres.
+#
+#   DATABASE_URL=ecto://postgres:postgres@127.0.0.1:5432/soot_core_generated_app \
+#     test/integration/generated_app.sh
+#
+# Creates a throwaway Mix project in a temp directory that depends on this
+# checkout, runs the installer, generates and runs the migrations, and then
+# runs test/integration/generated_app_check.exs inside the app: enrollment
+# (single, concurrent, failing mid-way) in real transactions, the device
+# actor policies as SQL filters, retire, CSV import. The database named in
+# DATABASE_URL is created by the script and dropped again at the end.
+set -euo pipefail
+
+: "${DATABASE_URL:?set DATABASE_URL to a database this script may create and drop}"
+
+repo="$(cd "$(dirname "$0")/../.." && pwd)"
+work="$(mktemp -d)"
+app="$work/fleet_host"
+export MIX_ENV=dev
+
+cleanup() {
+  status=$?
+  if [ -d "$app/_build" ]; then (cd "$app" && mix ecto.drop --quiet >/dev/null 2>&1 || true); fi
+  rm -rf "$work"
+  exit $status
+}
+trap cleanup EXIT
+
+step() { printf '\n==> %s\n' "$*"; }
+
+step "Generating host application in $app"
+(cd "$work" && mix new fleet_host --sup >/dev/null)
+cd "$app"
+
+cat > mix.exs <<MIX
+defmodule FleetHost.MixProject do
+  use Mix.Project
+
+  def project do
+    [app: :fleet_host, version: "0.1.0", elixir: "~> 1.18", deps: deps()]
+  end
+
+  def application do
+    [extra_applications: [:logger], mod: {FleetHost.Application, []}]
+  end
+
+  defp deps do
+    [
+      {:soot_core, path: "$repo"},
+      {:ash_postgres, "~> 2.6"},
+      {:igniter, "~> 0.9"},
+      {:simple_sat, "~> 0.1"}
+    ]
+  end
+end
+MIX
+
+mkdir -p config
+cat > config/config.exs <<'CONFIG'
+import Config
+CONFIG
+
+mix deps.get >/dev/null
+
+step "mix soot_core.install"
+mix soot_core.install --yes
+
+# Point the generated Repo at the database under test. A pool larger than
+# the number of parallel enrollments the check fires.
+cat >> config/dev.exs <<'CONFIG'
+
+config :fleet_host, FleetHost.Repo, url: System.fetch_env!("DATABASE_URL"), pool_size: 30
+config :logger, level: :warning
+CONFIG
+
+step "mix format --check-formatted (the generated code follows the exported formatter rules)"
+mix format --check-formatted
+
+step "mix compile --warnings-as-errors"
+mix compile --warnings-as-errors
+
+step "mix ash.codegen (must produce the six soot_core tables and the four PKI tables)"
+mix ash.codegen install_soot_core
+for table in tenants serial_schemes production_batches devices device_shadows \
+  device_enrollment_tokens certificate_authorities certificates revocation_lists enrollment_tokens; do
+  grep -rq "create table(:$table," priv/repo/migrations ||
+    { echo "no migration creates table $table"; exit 1; }
+done
+
+step "mix ash.setup"
+mix ash.setup
+
+step "mix ash.codegen --check (nothing left to generate)"
+mix ash.codegen --check
+
+step "Checks inside the application"
+mix run "$repo/test/integration/generated_app_check.exs"
+
+step "generated app OK"

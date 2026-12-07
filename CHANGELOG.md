@@ -60,6 +60,21 @@ the project adheres to semantic versioning.
   :codepoints` in the host application when it is unset.
 
 ### Fixed
+- `mix soot_core.install` generated resources that named
+  `SootCore.Domain` without being listed in it, so `mix ash.codegen`
+  never saw them and an installed application got no tables. It now
+  generates the domain `<App>.Fleet` listing the six resources and
+  registers that in `:ash_domains` (instead of `SootCore.Domain`).
+- `mix soot_core.install` after `mix ash_pki.install` found
+  `<App>.EnrollmentToken` already there (the PKI's own token), skipped
+  its own, and registered the wrong resource under
+  `config :soot_core, enrollment_token:`. The device token is now
+  generated as `<App>.DeviceEnrollmentToken`, table
+  `device_enrollment_tokens`.
+- The generated `:device_mtls` pipeline authenticated against the
+  ETS-backed `AshPki.Certificate`, which holds none of the application's
+  certificates. It now passes `certificate: <App>.Certificate`, and the
+  installer composes `ash_pki.install` so that module exists.
 - `Device.retire` revokes the device's bootstrap and operational
   certificates, as the `SootCore.Device` documentation always said it
   did. It used to change the state only.
@@ -87,6 +102,10 @@ the project adheres to semantic versioning.
   starts an application callback module.
 
 ### Added
+- `test/integration/generated_app.sh`: runs the installer in a generated
+  application, creates the tables and checks enrollment (single,
+  concurrent, failing mid-way), the device actor policies, retire and
+  CSV import on Postgres. CI runs it as the `generated-app` job.
 - `mix soot_core.install` now generates AshPostgres-backed consumer
   resource modules for all six soot_core resources (`Tenant`,
   `SerialScheme`, `ProductionBatch`, `Device`, `DeviceShadow`,

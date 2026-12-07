@@ -65,7 +65,8 @@ on `Ash.DataLayer.Ets` with a default set of policies.
 
 A host application declares its own modules (typically on
 `AshPostgres.DataLayer`), applies the matching `SootCore.Resource.*`
-extension, and registers them:
+extension, lists them in a domain of its own, and registers them. The
+installer generates all of this.
 
 ```elixir
 config :soot_core,
@@ -74,11 +75,14 @@ config :soot_core,
   production_batch: MyApp.ProductionBatch,
   device: MyApp.Device,
   device_shadow: MyApp.DeviceShadow,
-  enrollment_token: MyApp.EnrollmentToken
+  enrollment_token: MyApp.DeviceEnrollmentToken
 ```
 
 The plugs and `import_csv/3` resolve the modules through
-`SootCore.tenant/0`, `SootCore.device/0` and friends.
+`SootCore.tenant/0`, `SootCore.device/0` and friends. Give the modules
+a domain that lists them: `SootCore.Domain` accepts unlisted resources,
+but `mix ash.codegen` only writes migrations for resources it finds
+through a registered domain.
 
 The extensions inject the schema only. Two things come from
 `Spark.Dsl.Fragment`s that the library's own resources and the
@@ -91,7 +95,7 @@ installer-generated ones share, so there is one definition of each:
 ```elixir
 defmodule MyApp.Device do
   use Ash.Resource,
-    domain: SootCore.Domain,
+    domain: MyApp.Fleet,
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer],
     extensions: [SootCore.Resource.Device],
@@ -161,13 +165,25 @@ actor is forbidden.
 
 ## Installer
 
-`mix igniter.install soot_core` registers `SootCore.Domain`, composes
-`ash_postgres.install`, generates the six AshPostgres-backed resource
-modules under `lib/<app>/` (each pulling in its `SootCore.DefaultPolicies`
-fragment), registers them under
-`config :soot_core`, sets `config :ash, default_string_length_count:
-:codepoints` if unset, and mounts `forward "/enroll", SootCore.Plug.Enroll`
-behind a `:device_mtls` pipeline in the Phoenix router.
+`mix igniter.install soot_core` (or `mix soot_core.install`) sets an
+application up on Postgres:
+
+* composes `ash_postgres.install` and `ash_pki.install`;
+* generates six AshPostgres-backed resource modules under `lib/<app>/`
+  (`Tenant`, `SerialScheme`, `ProductionBatch`, `Device`, `DeviceShadow`,
+  `DeviceEnrollmentToken`), each pulling in its `SootCore.DefaultPolicies`
+  fragment, and the domain `<App>.Fleet` that lists them;
+* registers the domain in `:ash_domains` and the modules under
+  `config :soot_core`;
+* sets `config :ash, default_string_length_count: :codepoints` if unset
+  and imports `:soot_core` in `.formatter.exs`;
+* in a Phoenix router, creates a `:device_mtls` pipeline
+  (`AshPki.Plug.MTLS` on the application's `Certificate` resource) and
+  mounts `forward "/enroll", SootCore.Plug.Enroll` behind it.
+
+Then `mix ash.codegen install_soot_core && mix ash.setup` creates the
+tables. `test/integration/generated_app.sh` does all of this in a
+throwaway application and exercises the result on Postgres; CI runs it.
 
 ## Demo
 
@@ -207,9 +223,18 @@ mix credo --strict
 mix dialyzer
 ```
 
-The tests run on ETS-backed resources and need no services. The
+`mix test` runs on ETS-backed resources and needs no services. The
 end-to-end mTLS test starts an HTTPS server (Bandit, a test-only
 dependency) on a loopback port.
+
+The installer and the Postgres code paths (transactions, SQL policy
+filters) are covered by a script that needs a Postgres server it may
+create a database on:
+
+```sh
+DATABASE_URL=ecto://postgres:postgres@127.0.0.1:5432/soot_core_generated_app \
+  test/integration/generated_app.sh
+```
 
 ## Out of scope
 

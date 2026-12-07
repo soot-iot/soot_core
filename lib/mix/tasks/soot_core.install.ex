@@ -2,7 +2,7 @@ defmodule Mix.Tasks.SootCore.Install.Docs do
   @moduledoc false
 
   def short_doc do
-    "Installs soot_core: registers domain, generates AshPostgres-backed resources, mounts /enroll behind :device_mtls"
+    "Installs soot_core: generates AshPostgres-backed resources and their domain, mounts /enroll behind :device_mtls"
   end
 
   def example do
@@ -13,40 +13,47 @@ defmodule Mix.Tasks.SootCore.Install.Docs do
     """
     #{short_doc()}
 
-    `SootCore.Domain` ships its `Tenant`, `SerialScheme`,
-    `ProductionBatch`, `Device`, `DeviceShadow`, and `EnrollmentToken`
-    resources as concrete library modules. The installer registers
-    that domain in the operator's `:ash_domains` config rather than
-    generating empty stub copies of the library defaults.
+    The library's own `SootCore.Tenant`, `SootCore.Device`, ... run on
+    `Ash.DataLayer.Ets`, which is fine for tests and demos and loses
+    everything on restart. An application owns its resources on
+    Postgres instead, and that is what this installer sets up:
 
-    The library defaults run on `Ash.DataLayer.Ets` so the soot_core
-    test suite can run with zero infra, but Postgres is mandatory in
-    the soot stack. The installer therefore composes
-    `ash_postgres.install` (wiring the consumer's Repo + the
-    `:ash_postgres` dep) and generates six AshPostgres-backed
-    consumer resource modules under `lib/<app>/`:
+      * composes `ash_postgres.install` (Repo, `:ash_postgres` dep) and
+        `ash_pki.install` (the application's CA, certificate, CRL and
+        token resources, which enrollment issues from);
+      * generates six AshPostgres-backed resource modules under
+        `lib/<app>/`:
 
-      * `<App>.Tenant`            — table `tenants`
-      * `<App>.SerialScheme`      — table `serial_schemes`
-      * `<App>.ProductionBatch`   — table `production_batches`
-      * `<App>.Device`            — table `devices` (`AshStateMachine`)
-      * `<App>.DeviceShadow`      — table `device_shadows`
-      * `<App>.EnrollmentToken`   — table `enrollment_tokens`
+          * `<App>.Tenant`                 — table `tenants`
+          * `<App>.SerialScheme`           — table `serial_schemes`
+          * `<App>.ProductionBatch`        — table `production_batches`
+          * `<App>.Device`                 — table `devices`
+          * `<App>.DeviceShadow`           — table `device_shadows`
+          * `<App>.DeviceEnrollmentToken`  — table `device_enrollment_tokens`
 
-    Each generated module applies the matching
-    `SootCore.Resource.<Name>` extension and (for the four resources
-    with sibling references) declares the relationship targets via the
-    `soot_core do … end` block. The six modules are then registered in
-    `config/config.exs` under `:soot_core, <key>:` so the rest of
-    soot_core picks them up at boot. Operators own the generated files
-    post-install — edit `postgres do … end` blocks, add custom
-    actions, etc. as needed.
+        Each applies the matching `SootCore.Resource.<Name>` extension,
+        takes the default policies from its `SootCore.DefaultPolicies`
+        fragment (and the device its state machine from
+        `SootCore.Device.Lifecycle`), and names its siblings in a
+        `soot_core do … end` block. The token is called
+        `DeviceEnrollmentToken` because `ash_pki.install` generates an
+        `<App>.EnrollmentToken` of its own;
+      * generates the domain `<App>.Fleet` listing those six and registers
+        it in `:ash_domains`, so that `mix ash.codegen` finds them and
+        writes their migrations;
+      * registers the six modules under `config :soot_core, <key>:` so
+        the plugs and `import_csv/3` use them;
+      * sets `config :ash, default_string_length_count: :codepoints` if
+        unset;
+      * imports `:soot_core` in `.formatter.exs`;
+      * in a Phoenix router, creates the `:device_mtls` pipeline
+        (`AshPki.Plug.MTLS` on the application's `Certificate` resource)
+        and mounts `forward "/enroll", SootCore.Plug.Enroll` behind it.
+        Sibling installers (`soot_telemetry`, `soot_contracts`) add their
+        own forwards into the same scope.
 
-    The installer also creates a `:device_mtls` Phoenix pipeline (the
-    first Soot library to need it) and mounts
-    `forward "/enroll", SootCore.Plug.Enroll` inside that pipeline's
-    scope. Sibling installers (`soot_telemetry`, `soot_contracts`)
-    add their own forwards into the same scope.
+    The generated files are yours to edit. Running the installer again
+    leaves existing modules alone.
 
     Composed by `mix soot.install`; can also be run standalone on a
     fresh project.
@@ -86,7 +93,7 @@ if Code.ensure_loaded?(Igniter) do
         group: :soot,
         example: __MODULE__.Docs.example(),
         only: nil,
-        composes: ["ash_postgres.install"],
+        composes: ["ash_postgres.install", "ash_pki.install"],
         schema: [yes: :boolean],
         defaults: [yes: false],
         aliases: [y: :yes]
@@ -97,29 +104,66 @@ if Code.ensure_loaded?(Igniter) do
     def igniter(igniter) do
       igniter
       |> Igniter.Project.Formatter.import_dep(:soot_core)
-      |> register_domain()
       |> configure_ash()
       |> compose_ash_postgres()
+      |> compose_ash_pki()
       |> generate_consumer_resources()
+      |> generate_domain()
+      |> register_domain()
       |> register_consumer_resources()
       |> mount_enroll_route()
       |> note_next_steps()
     end
 
+    # The application's own domain. `SootCore.Domain` tolerates resources
+    # that name it without being listed in it, but such resources are
+    # invisible to everything that walks `:ash_domains`, `mix ash.codegen`
+    # first of all, so they would never get tables.
+    defp generate_domain(igniter) do
+      domain = domain_module_name(igniter)
+      {exists?, igniter} = Igniter.Project.Module.module_exists(igniter, domain)
+
+      if exists? do
+        igniter
+      else
+        resources =
+          Enum.map_join(@resource_keys, "\n", fn key ->
+            "  resource #{inspect(consumer_module_name(igniter, key))}"
+          end)
+
+        Igniter.Project.Module.create_module(igniter, domain, """
+        @moduledoc \"\"\"
+        The device fleet: tenants, serial schemes, production batches,
+        devices, their shadows and their enrollment tokens. Generated by
+        `mix soot_core.install`.
+        \"\"\"
+
+        use Ash.Domain, otp_app: :#{otp_app(igniter)}
+
+        resources do
+        #{resources}
+        end
+        """)
+      end
+    end
+
     defp register_domain(igniter) do
       app = Igniter.Project.Application.app_name(igniter)
+      domain = domain_module_name(igniter)
 
       Igniter.Project.Config.configure(
         igniter,
         "config.exs",
         app,
         [:ash_domains],
-        [SootCore.Domain],
+        [domain],
         updater: fn list ->
-          Igniter.Code.List.prepend_new_to_list(list, SootCore.Domain)
+          Igniter.Code.List.prepend_new_to_list(list, domain)
         end
       )
     end
+
+    defp domain_module_name(igniter), do: Igniter.Project.Module.module_name(igniter, "Fleet")
 
     # Ash >= 3.39 refuses to compile resources unless the host picks how
     # string length is counted. Leaves an existing choice alone.
@@ -144,6 +188,14 @@ if Code.ensure_loaded?(Igniter) do
     defp compose_ash_postgres(igniter) do
       argv = if igniter.args.options[:yes], do: ["--yes"], else: []
       Igniter.compose_task(igniter, "ash_postgres.install", argv, & &1)
+    end
+
+    # Enrollment issues certificates from the application's PKI, and the
+    # `:device_mtls` pipeline authenticates against it. Idempotent, so it
+    # does not matter whether `mix soot.install` already ran it.
+    defp compose_ash_pki(igniter) do
+      argv = if igniter.args.options[:yes], do: ["--yes"], else: []
+      Igniter.compose_task(igniter, "ash_pki.install", argv)
     end
 
     defp generate_consumer_resources(igniter) do
@@ -179,6 +231,11 @@ if Code.ensure_loaded?(Igniter) do
       end)
     end
 
+    # `ash_pki.install` generates `<App>.EnrollmentToken` (the PKI's own
+    # token, a different resource), so the device token gets another name.
+    defp consumer_module_name(igniter, :enrollment_token),
+      do: Igniter.Project.Module.module_name(igniter, "DeviceEnrollmentToken")
+
     defp consumer_module_name(igniter, key) do
       Igniter.Project.Module.module_name(igniter, camelize(key))
     end
@@ -201,7 +258,7 @@ if Code.ensure_loaded?(Igniter) do
 
       use Ash.Resource,
         otp_app: :#{otp_app(igniter)},
-        domain: SootCore.Domain,
+        domain: #{inspect(domain_module_name(igniter))},
         data_layer: AshPostgres.DataLayer,
         authorizers: [Ash.Policy.Authorizer],
         extensions: [SootCore.Resource.Tenant],
@@ -232,7 +289,7 @@ if Code.ensure_loaded?(Igniter) do
 
       use Ash.Resource,
         otp_app: :#{otp_app(igniter)},
-        domain: SootCore.Domain,
+        domain: #{inspect(domain_module_name(igniter))},
         data_layer: AshPostgres.DataLayer,
         authorizers: [Ash.Policy.Authorizer],
         extensions: [SootCore.Resource.SerialScheme],
@@ -269,7 +326,7 @@ if Code.ensure_loaded?(Igniter) do
 
       use Ash.Resource,
         otp_app: :#{otp_app(igniter)},
-        domain: SootCore.Domain,
+        domain: #{inspect(domain_module_name(igniter))},
         data_layer: AshPostgres.DataLayer,
         authorizers: [Ash.Policy.Authorizer],
         extensions: [SootCore.Resource.ProductionBatch],
@@ -309,7 +366,7 @@ if Code.ensure_loaded?(Igniter) do
 
       use Ash.Resource,
         otp_app: :#{otp_app(igniter)},
-        domain: SootCore.Domain,
+        domain: #{inspect(domain_module_name(igniter))},
         data_layer: AshPostgres.DataLayer,
         authorizers: [Ash.Policy.Authorizer],
         extensions: [SootCore.Resource.Device],
@@ -347,7 +404,7 @@ if Code.ensure_loaded?(Igniter) do
 
       use Ash.Resource,
         otp_app: :#{otp_app(igniter)},
-        domain: SootCore.Domain,
+        domain: #{inspect(domain_module_name(igniter))},
         data_layer: AshPostgres.DataLayer,
         authorizers: [Ash.Policy.Authorizer],
         extensions: [SootCore.Resource.DeviceShadow],
@@ -372,7 +429,7 @@ if Code.ensure_loaded?(Igniter) do
 
       """
       @moduledoc \"\"\"
-      AshPostgres-backed `EnrollmentToken` resource generated by
+      AshPostgres-backed device enrollment token generated by
       `mix soot_core.install`. Operators own this file. Schema comes
       from the `SootCore.Resource.EnrollmentToken` extension.
       Registered via `config :soot_core, enrollment_token: #{inspect(module)}`.
@@ -380,7 +437,7 @@ if Code.ensure_loaded?(Igniter) do
 
       use Ash.Resource,
         otp_app: :#{otp_app(igniter)},
-        domain: SootCore.Domain,
+        domain: #{inspect(domain_module_name(igniter))},
         data_layer: AshPostgres.DataLayer,
         authorizers: [Ash.Policy.Authorizer],
         extensions: [SootCore.Resource.EnrollmentToken],
@@ -390,7 +447,7 @@ if Code.ensure_loaded?(Igniter) do
       # `SootCore.DefaultPolicies` for what they grant and how to replace them.
 
       postgres do
-        table "enrollment_tokens"
+        table "device_enrollment_tokens"
         repo #{inspect(repo)}
       end
       """
@@ -431,11 +488,17 @@ if Code.ensure_loaded?(Igniter) do
           Igniter.Libs.Phoenix.add_pipeline(
             igniter,
             :device_mtls,
-            "plug AshPki.Plug.MTLS, require_known_certificate: true",
+            "plug AshPki.Plug.MTLS, certificate: #{inspect(pki_certificate_module(igniter))}",
             router: router
           )
       end
     end
+
+    # The application's `Certificate` resource as generated by
+    # `ash_pki.install`. The plug's own default is the ETS-backed
+    # `AshPki.Certificate`, which knows none of the application's certs.
+    defp pki_certificate_module(igniter),
+      do: Igniter.Project.Module.module_name(igniter, "Certificate")
 
     defp maybe_add_enroll_forward(igniter, router) do
       if enroll_route_present?(igniter, router) do
@@ -467,16 +530,16 @@ if Code.ensure_loaded?(Igniter) do
       Igniter.add_notice(igniter, """
       soot_core installed.
 
-      `SootCore.Domain` is registered in `:ash_domains`. The six
-      AshPostgres-backed consumer resources have been generated under
-      `lib/<app>/` (Tenant, SerialScheme, ProductionBatch, Device,
-      DeviceShadow, EnrollmentToken) and registered in
-      `config/config.exs` under their respective `:soot_core, <key>:`
-      keys. The Repo module and `:ash_postgres` dep were wired by the
-      composed `ash_postgres.install`.
+      Six AshPostgres-backed resources were generated under `lib/<app>/`
+      (Tenant, SerialScheme, ProductionBatch, Device, DeviceShadow,
+      DeviceEnrollmentToken), listed in the new `Fleet` domain (registered
+      in `:ash_domains`) and registered in `config/config.exs` under
+      their `:soot_core, <key>:` keys. The Repo, the `:ash_postgres` dep
+      and the application's PKI resources come from the composed
+      `ash_postgres.install` and `ash_pki.install`.
 
-      Operators own the generated resource files — edit
-      `postgres do … end` blocks, add custom actions, etc. as needed.
+      The generated files are yours to edit. Their default policies come
+      from the `SootCore.DefaultPolicies` fragments.
 
       The device-facing enrollment endpoint `/enroll` is mounted
       behind a new `:device_mtls` Phoenix pipeline (mTLS via

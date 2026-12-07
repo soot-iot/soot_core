@@ -8,7 +8,7 @@ defmodule SootCore.Resource.Tenant do
 
       defmodule MyApp.Tenant do
         use Ash.Resource,
-          domain: MyApp.Domain,
+          domain: MyApp.Fleet,
           data_layer: AshPostgres.DataLayer,
           authorizers: [Ash.Policy.Authorizer],
           extensions: [SootCore.Resource.Tenant],
