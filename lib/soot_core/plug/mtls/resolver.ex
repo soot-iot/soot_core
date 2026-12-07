@@ -49,7 +49,6 @@ defmodule SootCore.Plug.MTLS.Resolver do
   @behaviour Plug
   import Plug.Conn
   require Ash.Query
-  require Logger
 
   alias AshPki.Plug.MTLS.Actor
 

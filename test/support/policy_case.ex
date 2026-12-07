@@ -92,22 +92,20 @@ defmodule SootCore.PolicyCase do
   `{:error, %Ash.Error.Forbidden{}}`, a `Forbidden` struct directly,
   or a raised `Ash.Error.Forbidden` from a bang variant.
   """
-  defmacro assert_forbidden(fun) do
-    quote do
-      try do
-        case unquote(fun).() do
-          {:error, %Ash.Error.Forbidden{}} = err ->
-            err
+  @spec assert_forbidden((-> any())) ::
+          Ash.Error.Forbidden.t() | {:error, Ash.Error.Forbidden.t()}
+  def assert_forbidden(fun) when is_function(fun, 0) do
+    case fun.() do
+      {:error, %Ash.Error.Forbidden{}} = err ->
+        err
 
-          %Ash.Error.Forbidden{} = err ->
-            err
+      %Ash.Error.Forbidden{} = err ->
+        err
 
-          other ->
-            ExUnit.Assertions.flunk("expected Ash.Error.Forbidden, got: #{inspect(other)}")
-        end
-      rescue
-        e in Ash.Error.Forbidden -> e
-      end
+      other ->
+        ExUnit.Assertions.flunk("expected Ash.Error.Forbidden, got: #{inspect(other)}")
     end
+  rescue
+    e in Ash.Error.Forbidden -> e
   end
 end
