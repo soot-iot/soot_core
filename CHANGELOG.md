@@ -36,6 +36,12 @@ the project adheres to semantic versioning.
     isolation.
 
 ### Fixed
+- `mix soot_core.install` run again after a generated resource was
+  deleted generates it again, and queued a second
+  `ash.codegen install_soot_core`: two migrations of one name, which Ecto
+  refuses to run. The name now gets a numeric suffix
+  (`install_soot_core_2`, `_3`, ...) when a migration carrying it exists
+  in `priv/<repo>/migrations`.
 - `mix soot_core.install` queued no codegen of its own: its tables got
   a migration only because the composed `ash_pki.install` queued one,
   and none on an application that already had the PKI. It now queues

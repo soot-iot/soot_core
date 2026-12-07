@@ -118,4 +118,26 @@ mix ash.codegen --check
 step "Checks inside the application"
 mix run "$repo/test/integration/generated_app_check.exs"
 
+# Last, because it rewrites the schema: a resource that is gone (file,
+# snapshot and table) is generated again by the installer, and the
+# migration for it must not reuse the name of the first one, or Ecto
+# refuses to migrate at all.
+step "Re-installing after a generated resource was deleted: a second, differently named migration"
+mix run --no-start -e '
+  {:ok, _} = Application.ensure_all_started(:ecto_sql)
+  {:ok, _} = Application.ensure_all_started(:postgrex)
+  {:ok, _} = FleetHost.Repo.start_link()
+  FleetHost.Repo.query!("DROP TABLE device_shadows")
+' || { echo "could not drop device_shadows"; exit 1; }
+rm lib/fleet_host/device_shadow.ex
+rm -rf priv/resource_snapshots/repo/device_shadows
+mix soot_core.install --yes
+test -f lib/fleet_host/device_shadow.ex || { echo "installer did not generate DeviceShadow again"; exit 1; }
+ls priv/repo/migrations/*_install_soot_core_2.exs >/dev/null ||
+  { echo "no migration named install_soot_core_2: $(ls priv/repo/migrations)"; exit 1; }
+test "$(ls priv/repo/migrations/*_install_soot_core.exs | wc -l)" = 1 ||
+  { echo "two migrations named install_soot_core"; exit 1; }
+mix ash.migrate
+mix ash.codegen --check
+
 step "generated app OK"

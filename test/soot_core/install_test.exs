@@ -311,6 +311,30 @@ defmodule Mix.Tasks.SootCore.InstallTest do
 
       assert codegen(igniter) == []
     end
+
+    test "generating resources when a migration already carries the name: a suffix" do
+      migration = "defmodule Test.Repo.Migrations.InstallSootCore do\nend\n"
+
+      queued = fn files ->
+        result =
+          test_project(files: Map.new(files, &{"priv/repo/migrations/#{&1}.exs", migration}))
+          |> Igniter.compose_task("soot_core.install", [])
+
+        for {"ash.codegen", [name]} <- result.tasks, do: name
+      end
+
+      assert queued.(["20260101000000_install_soot_core_extensions_1"]) == ["install_soot_core"]
+
+      assert queued.([
+               "20260101000000_install_soot_core_extensions_1",
+               "20260101000001_install_soot_core"
+             ]) == ["install_soot_core_2"]
+
+      assert queued.([
+               "20260101000001_install_soot_core",
+               "20260201000000_install_soot_core_2"
+             ]) == ["install_soot_core_3"]
+    end
   end
 
   describe "next-steps notice" do
