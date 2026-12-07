@@ -385,8 +385,10 @@ application up on Postgres:
   `config :soot_core, broker_auth_secret:` from `SOOT_BROKER_AUTH_SECRET`
   in `config/runtime.exs` for `:prod`.
 
-Then `mix ash.codegen install_soot_core && mix ash.setup` creates the
-tables. `test/integration/generated_app.sh` does all of this in a
+When it generated resources the installer runs `mix ash.codegen
+install_soot_core` itself: one migration with the fleet tables and, on
+a first install, the PKI tables (no `initialize`, no separate
+`install_ash_pki`). Then `mix ash.setup` creates the tables. `test/integration/generated_app.sh` does all of this in a
 throwaway application and exercises the result on Postgres; CI runs it.
 
 ## Demo

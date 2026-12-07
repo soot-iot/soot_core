@@ -36,6 +36,14 @@ the project adheres to semantic versioning.
     isolation.
 
 ### Fixed
+- `mix soot_core.install` queued no codegen of its own: its tables got
+  a migration only because the composed `ash_pki.install` queued one,
+  and none on an application that already had the PKI. It now queues
+  `mix ash.codegen install_soot_core` when it generated resources. That
+  one migration holds the fleet tables and, on a first install, the PKI
+  tables; the `initialize` of `ash_postgres.install` and the
+  `install_ash_pki` it stands in for are removed, and a second run
+  queues nothing.
 - `SootCore.Plug.Enroll` behind an endpoint whose `Plug.Parsers` parses
   JSON: the body had already been read, so the request was `400
   invalid_body`. The plug now uses `conn.body_params` when the body was

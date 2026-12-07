@@ -89,8 +89,14 @@ mix format --check-formatted
 step "mix compile --warnings-as-errors"
 mix compile --warnings-as-errors
 
-step "mix ash.codegen (must produce the six soot_core tables and the four PKI tables)"
-mix ash.codegen install_soot_core
+step "The installer's codegen: one migration, install_soot_core, with the fleet and the PKI tables"
+# (plus the `_extensions_1` migration AshPostgres writes alongside it)
+ls priv/repo/migrations/*_install_soot_core.exs >/dev/null ||
+  { echo "no migration named install_soot_core: $(ls priv/repo/migrations)"; exit 1; }
+if ls priv/repo/migrations | grep -v -E '_install_soot_core(_extensions_[0-9]+)?\.exs$'; then
+  echo "migrations not named after install_soot_core"; exit 1
+fi
+migrations="$(ls priv/repo/migrations | wc -l)"
 for table in tenants serial_schemes production_batches devices device_shadows \
   device_enrollment_tokens certificate_authorities certificates revocation_lists enrollment_tokens; do
   grep -rq "create table(:$table," priv/repo/migrations ||
@@ -101,6 +107,12 @@ step "mix ash.setup"
 mix ash.setup
 
 step "mix ash.codegen --check (nothing left to generate)"
+mix ash.codegen --check
+
+step "Running the installer again generates no migration"
+mix soot_core.install --yes
+test "$(ls priv/repo/migrations | wc -l)" = "$migrations" ||
+  { echo "re-running the installer generated migrations: $(ls priv/repo/migrations)"; exit 1; }
 mix ash.codegen --check
 
 step "Checks inside the application"

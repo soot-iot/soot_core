@@ -41,6 +41,13 @@ defmodule Mix.Tasks.SootCore.Install.Docs do
       * generates the domain `<App>.Fleet` listing those six and registers
         it in `:ash_domains`, so that `mix ash.codegen` finds them and
         writes their migrations;
+      * queues `mix ash.codegen install_soot_core` when it generated
+        resources, which writes one migration for these tables (and for
+        the PKI tables when `ash_pki.install` generated its resources in
+        the same run). The `ash.codegen initialize` that
+        `ash_postgres.install` queues is removed, as is the
+        `install_ash_pki` it stands in for; running the installer again
+        queues nothing;
       * registers the six modules under `config :soot_core, <key>:` so
         the plugs and `import_csv/3` use them;
       * sets `config :ash, default_string_length_count: :codepoints` if
@@ -111,13 +118,18 @@ if Code.ensure_loaded?(Igniter) do
       }
     end
 
+    @codegen_name "install_soot_core"
+
     @impl Igniter.Mix.Task
     def igniter(igniter) do
+      {igniter, generated?} = any_resource_missing?(igniter)
+
       igniter
       |> Igniter.Project.Formatter.import_dep(:soot_core)
       |> configure_ash()
       |> compose_ash_postgres()
       |> compose_ash_pki()
+      |> name_codegen(generated?)
       |> generate_consumer_resources()
       |> generate_domain()
       |> register_domain()
@@ -208,6 +220,46 @@ if Code.ensure_loaded?(Igniter) do
     defp compose_ash_pki(igniter) do
       argv = if igniter.args.options[:yes], do: ["--yes"], else: []
       Igniter.compose_task(igniter, "ash_pki.install", argv)
+    end
+
+    defp any_resource_missing?(igniter) do
+      Enum.reduce(@resource_keys, {igniter, false}, fn key, {igniter, missing?} ->
+        {exists?, igniter} =
+          Igniter.Project.Module.module_exists(igniter, consumer_module_name(igniter, key))
+
+        {igniter, missing? or not exists?}
+      end)
+    end
+
+    # `ash_postgres.install` queues `mix ash.codegen initialize` every
+    # time it is composed, and two migrations called `initialize` do not
+    # run. `ash_pki.install` takes that one out again, but queues a
+    # codegen only for its own resources: run on an application that has
+    # the PKI already, nothing would write the migration for the tables
+    # generated here.
+    #
+    # `Ash.Igniter.codegen/2` chains the names it is given with `_and_`,
+    # which is undone here. One `ash.codegen` run writes one migration
+    # holding every pending table, so one name is queued: this
+    # installer's when it generated resources (it then stands in for
+    # `install_ash_pki`), otherwise the names that were queued are left
+    # as they are. ash_pki and soot_telemetry follow the same rule.
+    defp name_codegen(igniter, generated?) do
+      {codegen, others} = Enum.split_with(igniter.tasks, &match?({"ash.codegen", [_ | _]}, &1))
+
+      queued =
+        codegen
+        |> Enum.flat_map(fn {_task, [name | _]} -> String.split(name, "_and_") end)
+        |> Enum.reject(&(&1 == "initialize"))
+        |> Enum.uniq()
+
+      case if(generated?, do: [@codegen_name], else: queued) do
+        [] ->
+          %{igniter | tasks: others}
+
+        names ->
+          Igniter.add_task(%{igniter | tasks: others}, "ash.codegen", [Enum.join(names, "_and_")])
+      end
     end
 
     defp generate_consumer_resources(igniter) do
@@ -617,9 +669,13 @@ if Code.ensure_loaded?(Igniter) do
       the route off the device-facing listener if you can. See "MQTT
       identity" in the soot_core README.
 
+      When it generated resources the installer runs
+      `mix ash.codegen #{@codegen_name}`, which writes one migration
+      for the fleet tables and, if `ash_pki.install` generated its
+      resources in the same run, the PKI tables.
+
       Next steps:
 
-        mix ash.codegen --name install_soot_core
         mix ash.setup
       """)
     end

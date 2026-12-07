@@ -272,6 +272,47 @@ defmodule Mix.Tasks.SootCore.InstallTest do
     end
   end
 
+  describe "codegen" do
+    defp codegen(igniter), do: Enum.filter(igniter.tasks, &match?({"ash.codegen", _}, &1))
+
+    test "queues one codegen named after this installer, in place of install_ash_pki" do
+      igniter = project_with_router() |> Igniter.compose_task("soot_core.install", [])
+
+      assert [{"ash.codegen", ["install_soot_core"]}] = codegen(igniter)
+    end
+
+    test "queues its codegen when the PKI is already installed" do
+      igniter =
+        project_with_router()
+        |> Igniter.compose_task("ash_pki.install", [])
+        |> apply_igniter!()
+        |> Igniter.compose_task("soot_core.install", [])
+
+      assert [{"ash.codegen", ["install_soot_core"]}] = codegen(igniter)
+    end
+
+    test "takes the `initialize` codegen of ash_postgres.install out again" do
+      igniter =
+        project_with_router()
+        |> Ash.Igniter.codegen("initialize")
+        |> Ash.Igniter.codegen("initialize")
+        |> Igniter.compose_task("soot_core.install", [])
+
+      assert [{"ash.codegen", ["install_soot_core"]}] = codegen(igniter)
+    end
+
+    test "queues no codegen when the resources are already there" do
+      igniter =
+        project_with_router()
+        |> Igniter.compose_task("soot_core.install", [])
+        |> apply_igniter!()
+        |> Ash.Igniter.codegen("initialize")
+        |> Igniter.compose_task("soot_core.install", [])
+
+      assert codegen(igniter) == []
+    end
+  end
+
   describe "next-steps notice" do
     test "emits a soot_core installed notice" do
       igniter =

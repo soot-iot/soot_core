@@ -25,7 +25,10 @@ defmodule SootCore.Actors do
   use that module in their own code only.
 
   `SootCore.DefaultPolicies` documents what each kind of actor may do
-  on the `soot_core` resources.
+  on the `soot_core` resources. The actor contract shared by the Soot
+  libraries is in
+  [POLICY-SPEC](https://github.com/soot-iot/soot/blob/main/docs/POLICY-SPEC.md)
+  in the `soot` repository.
   """
 
   alias SootCore.Actors.System
