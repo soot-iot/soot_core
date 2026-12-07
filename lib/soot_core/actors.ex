@@ -19,14 +19,13 @@ defmodule SootCore.Actors do
       through as-is; this module is the conventional entry point so
       operator code reads uniformly.
 
-  Operator apps generate their own `MyApp.Actors` module via
-  `mix soot.install`. Library code looks up the configured actor
-  module (defaulting to this one) so an operator can extend the
-  System part list, customize `device/1` to load operator overrides,
-  etc. This module is the soot_core default and what tests use.
+  Library code in `soot_core` always builds its system actors through
+  this module; there is no configuration hook to swap it. Operator
+  apps that generate their own `MyApp.Actors` (via `mix soot.install`)
+  use that module in their own code only.
 
-  See `POLICY-SPEC.md` for the full actor contract and per-resource
-  policy matrix.
+  The actor contract and per-resource policy matrix are specified in
+  `POLICY-SPEC.md` in the `soot` repository.
   """
 
   alias SootCore.Actors.System
@@ -56,17 +55,14 @@ defmodule SootCore.Actors do
   @doc """
   Pass-through for a Device-as-actor.
 
-  Library code calls `SootCore.actors().device(device)` so operator
-  overrides can wrap the resource in something richer (e.g. preload
-  associations) without library code knowing the concrete module.
+  Identity; it exists so call sites read uniformly across actor kinds.
   """
   @spec device(struct()) :: struct()
   def device(%_{} = device), do: device
 
   @doc """
   Pass-through for a User actor (typically an `ash_authentication`
-  resource row). Identity by default; operators can override to
-  enrich (preload roles, etc.).
+  resource row). Identity.
   """
   @spec user(struct()) :: struct()
   def user(%_{} = user), do: user

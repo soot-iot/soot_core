@@ -4,7 +4,7 @@ defmodule SootCore.Actors.System do
 
   `:part` is a closed atom describing what subsystem is acting. Each
   library that originates a System actor enumerates the parts it uses
-  (see `POLICY-SPEC.md` §3.2). Resource policies match on `:part` to
+  (see `POLICY-SPEC.md` §3.2 in the `soot` repository). Resource policies match on `:part` to
   decide which internal flows are allowed.
 
   `:tenant_id` is set when the subsystem operates against a specific

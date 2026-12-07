@@ -9,8 +9,8 @@ defmodule SootCore.DeviceShadow do
   MQTT is defined in `ash_mqtt`'s shadow DSL; this resource is the
   durable backing store.
 
-  Last-write-wins per top-level key in v1; AWS/Azure-style nested merge is
-  deferred.
+  `update_desired` and `update_reported` replace the whole map and bump
+  `version`; there is no per-key or nested merge.
 
   The schema is provided by the `SootCore.Resource.DeviceShadow` extension.
   This default uses `Ash.DataLayer.Ets`; production deployments override

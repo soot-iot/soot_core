@@ -12,29 +12,21 @@ defmodule SootCore.Policies.SameTenantTest do
     {:ok, alpha: a, beta: b, alpha_device: da, beta_device: db}
   end
 
-  test "filter expression scopes a query to the actor's tenant", %{
+  test "an admin only reads rows of their own tenant", %{
     alpha: a,
     alpha_device: da,
     beta_device: db
   } do
-    require Ash.Query
-
-    actor = %{tenant_id: a.id}
-
-    {:ok, results} =
-      SootCore.Device
-      |> Ash.Query.filter(tenant_id == ^a.id)
-      |> Ash.read(actor: actor, authorize?: false)
+    {:ok, results} = Ash.read(SootCore.Device, actor: SootCore.Actors.admin(a.id))
 
     ids = Enum.map(results, & &1.id)
     assert da.id in ids
     refute db.id in ids
   end
 
-  test "filter/3 returns an Ash expression usable in policies", %{alpha: a} do
-    actor = %{tenant_id: a.id}
-    expr = SootCore.Policies.SameTenant.filter(actor, nil, [])
-    refute is_nil(expr)
+  test "an admin cannot update a row of another tenant", %{alpha: a, beta_device: db} do
+    assert {:error, %Ash.Error.Forbidden{}} =
+             SootCore.Device.touch(db, actor: SootCore.Actors.admin(a.id))
   end
 
   test "describe/1 returns a non-empty human-readable string" do

@@ -6,6 +6,34 @@ the project adheres to semantic versioning.
 
 ## [Unreleased]
 
+### Changed
+- Targets Elixir 1.20 / OTP 29 (`elixir: "~> 1.18"`). Dependency lines
+  raised to ash `~> 3.39`, ash_state_machine `~> 0.3`, plug `~> 1.20`,
+  igniter `~> 0.9`.
+- `SootCore.SerialScheme.parse/2` and `validate/2` require the batch and
+  sequence components to be digits of exactly the scheme's widths
+  (`{:error, :wrong_component_width}` otherwise). Unpadded or signed
+  components used to be accepted.
+- `SootCore.ProductionBatch.import_csv/3` reports a row whose `metadata`
+  column is not a JSON object as `{line, :invalid_metadata}` instead of
+  raising, and returns `{:error, :empty_csv}` for an empty blob.
+- `SootCore.Plug.Enroll` rejects a device that is not `:bootstrapped`
+  with 409 before issuing a certificate, and answers 413 to a body over
+  64 KiB instead of crashing.
+- `mix soot_core.install` sets `config :ash, default_string_length_count:
+  :codepoints` in the host application when it is unset.
+
+### Fixed
+- `SootCore.Plug.Enroll` issued certificates without an actor, which
+  ash_pki's policies forbid, so every enrollment answered 500. It now
+  acts as the `:issuer` system actor, resolves the certificate resources
+  through `AshPki.certificate/0` and `AshPki.certificate_authority/0`,
+  and always returns the issuing CA in `chain_pem`.
+
+### Removed
+- `SootCore.Application` and its empty supervisor. `soot_core` no longer
+  starts an application callback module.
+
 ### Added
 - `mix soot_core.install` now generates AshPostgres-backed consumer
   resource modules for all six soot_core resources (`Tenant`,
