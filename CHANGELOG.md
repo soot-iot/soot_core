@@ -7,6 +7,23 @@ the project adheres to semantic versioning.
 ## [Unreleased]
 
 ### Changed
+- The default policies live in one place: the `Spark.Dsl.Fragment`s
+  `SootCore.DefaultPolicies.{Tenant,SerialScheme,ProductionBatch,Device,DeviceShadow,EnrollmentToken}`.
+  The library resources and the modules `mix soot_core.install`
+  generates both use `fragments: [...]` instead of carrying a copy of
+  the `policies` block.
+- The device state machine lives in the fragment
+  `SootCore.Device.Lifecycle`, which also brings in `AshStateMachine`.
+  `SootCore.Device` and the generated device module use it instead of
+  each declaring the `state_machine` block.
+- An `:operational` `Device` actor may now read its own `Device` row,
+  its own `Tenant` row and its own `DeviceShadow` (check:
+  `SootCore.Policies.OperationalDevice`). Before, no default policy
+  admitted a device actor at all. Devices in any other state, and all
+  writes by devices, stay forbidden.
+- `.formatter.exs` exports `locals_without_parens` for the options of
+  the `soot_core do ... end` section, so `import_deps: [:soot_core]`
+  (which the installer adds) has an effect.
 - Targets Elixir 1.20 / OTP 29 (`elixir: "~> 1.18"`). Dependency lines
   raised to ash `~> 3.39`, ash_state_machine `~> 0.3`, plug `~> 1.20`,
   igniter `~> 0.9`.
@@ -31,6 +48,8 @@ the project adheres to semantic versioning.
   and always returns the issuing CA in `chain_pem`.
 
 ### Removed
+- `mix soot_core.install --example` / `-e`. The flag did nothing.
+  `mix soot.install` may still pass `--example` through; it is ignored.
 - `SootCore.Application` and its empty supervisor. `soot_core` no longer
   starts an application callback module.
 

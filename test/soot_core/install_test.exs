@@ -71,8 +71,21 @@ defmodule Mix.Tasks.SootCore.InstallTest do
     test "exposes the documented option schema" do
       info = Mix.Tasks.SootCore.Install.info([], nil)
       assert info.group == :soot
-      assert info.schema == [example: :boolean, yes: :boolean]
-      assert info.aliases == [y: :yes, e: :example]
+      assert info.schema == [yes: :boolean]
+      assert info.aliases == [y: :yes]
+    end
+  end
+
+  describe "composition" do
+    # `mix soot.install` hands its whole argv, `--example` included, to
+    # every child installer. soot_core has no example to plant and takes
+    # no such option, but must not choke on it.
+    test "tolerates the umbrella's --example flag" do
+      result =
+        project_with_router()
+        |> Igniter.compose_task("soot_core.install", ["--example", "--yes"])
+
+      assert_creates(result, "lib/test/tenant.ex")
     end
   end
 
@@ -201,6 +214,45 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       "lib/test/enrollment_token.ex"
     ]
 
+    @resource_keys [
+      :tenant,
+      :serial_scheme,
+      :production_batch,
+      :device,
+      :device_shadow,
+      :enrollment_token
+    ]
+
+    defp policies(resource) do
+      resource
+      |> Ash.Policy.Info.policies()
+      |> Enum.map(&strip_meta/1)
+    end
+
+    defp transitions(resource) do
+      resource
+      |> AshStateMachine.Info.state_machine_transitions()
+      |> Enum.map(&{&1.action, &1.from, &1.to})
+      |> Enum.sort()
+    end
+
+    defp action_names(resource) do
+      resource |> Ash.Resource.Info.actions() |> Enum.map(&{&1.type, &1.name}) |> Enum.sort()
+    end
+
+    # Spark entities remember where they were declared; that differs
+    # per resource and is not part of the policy.
+    defp strip_meta(%_{} = struct) do
+      struct
+      |> Map.from_struct()
+      |> Map.drop([:__spark_metadata__, :__identifier__])
+      |> Map.new(fn {k, v} -> {k, strip_meta(v)} end)
+      |> Map.put(:__struct__, struct.__struct__)
+    end
+
+    defp strip_meta(list) when is_list(list), do: Enum.map(list, &strip_meta/1)
+    defp strip_meta(other), do: other
+
     defp generated_source(igniter, path) do
       source = igniter.rewrite.sources[path]
 
@@ -238,19 +290,19 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       assert content =~ "repo(Test.Repo)"
     end
 
-    test "Device module also includes AshStateMachine and a state_machine block" do
+    test "Device module takes its state machine from SootCore.Device.Lifecycle" do
       result =
         project_with_router()
         |> Igniter.compose_task("soot_core.install", [])
 
       content = generated_source(result, "lib/test/device.ex")
 
-      assert content =~ "AshStateMachine"
-      assert content =~ "SootCore.Resource.Device"
-      assert content =~ "state_machine do"
-      assert content =~ "default_initial_state(:unprovisioned)"
-      assert content =~ "transition(:bootstrap, from: :unprovisioned, to: :bootstrapped)"
-      assert content =~ "transition(:enroll, from: :bootstrapped, to: :operational)"
+      assert content =~ "extensions: [SootCore.Resource.Device]"
+
+      assert content =~
+               "fragments: [SootCore.Device.Lifecycle, SootCore.DefaultPolicies.Device]"
+
+      refute content =~ "state_machine do"
       assert content =~ ~s|table("devices")|
     end
 
@@ -318,43 +370,90 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       refute content =~ "soot_core do"
     end
 
-    test "every generated resource carries Ash.Policy.Authorizer and a policies block" do
+    test "every generated resource carries Ash.Policy.Authorizer and its default policy fragment" do
       result =
         project_with_router()
         |> Igniter.compose_task("soot_core.install", [])
 
-      for path <- @resource_files do
+      for {key, path} <- Enum.zip(@resource_keys, @resource_files) do
         content = generated_source(result, path)
+        fragment = inspect(SootCore.DefaultPolicies.fragment(key))
 
         assert content =~ "authorizers: [Ash.Policy.Authorizer]",
                "expected authorizer in #{path}"
 
-        assert content =~ "policies do",
-               "expected policies block in #{path}"
+        assert content =~ ~r/fragments: \[.*#{Regex.escape(fragment)}\]/,
+               "expected #{fragment} in #{path}"
 
-        assert content =~ "bypass actor_attribute_equals(:role, :admin) do",
-               "expected admin bypass in #{path}"
+        refute content =~ "policies do",
+               "#{path} must not carry its own copy of the default policies"
       end
     end
 
-    test "Tenant policies block uses OwnTenant, others use SameTenant or relationship expr" do
+    # The generated modules and the library defaults must not drift.
+    # Compile what the installer generated (on ETS, since the test suite
+    # has no Postgres) and compare with the library resources.
+    test "generated resources compile and have the library's policies, lifecycle and actions" do
       result =
         project_with_router()
         |> Igniter.compose_task("soot_core.install", [])
 
-      assert generated_source(result, "lib/test/tenant.ex") =~ "SootCore.Policies.OwnTenant"
+      prefix = "SootCoreGenerated#{System.unique_integer([:positive])}"
 
-      for path <- [
-            "lib/test/serial_scheme.ex",
-            "lib/test/production_batch.ex",
-            "lib/test/device.ex",
-            "lib/test/enrollment_token.ex"
-          ] do
-        assert generated_source(result, path) =~ "SootCore.Policies.SameTenant"
+      source =
+        Enum.map_join(@resource_files, "\n", fn path ->
+          content = generated_source(result, path)
+          assert content =~ "data_layer: AshPostgres.DataLayer"
+          assert content =~ ~r/\n  postgres do\n.*?\n  end\n/s
+
+          content
+          |> String.replace("data_layer: AshPostgres.DataLayer", "data_layer: Ash.DataLayer.Ets")
+          |> String.replace(~r/\n  postgres do\n.*?\n  end\n/s, "\n")
+          |> String.replace(~r/\bTest\./, prefix <> ".")
+          |> String.replace("otp_app: :test", "otp_app: :soot_core")
+        end)
+
+      compiled = source |> Code.compile_string() |> Keyword.keys()
+
+      on_exit(fn ->
+        for module <- compiled do
+          :code.purge(module)
+          :code.delete(module)
+        end
+      end)
+
+      library = %{
+        tenant: SootCore.Tenant,
+        serial_scheme: SootCore.SerialScheme,
+        production_batch: SootCore.ProductionBatch,
+        device: SootCore.Device,
+        device_shadow: SootCore.DeviceShadow,
+        enrollment_token: SootCore.EnrollmentToken
+      }
+
+      for key <- @resource_keys do
+        generated = Module.concat(prefix, key |> Atom.to_string() |> Macro.camelize())
+        lib = Map.fetch!(library, key)
+        assert generated in compiled
+
+        assert Ash.Resource.Info.authorizers(generated) == [Ash.Policy.Authorizer]
+        assert policies(generated) != []
+        assert policies(generated) == policies(lib), "policies of #{key} drifted"
+
+        assert action_names(generated) == action_names(lib), "actions of #{key} drifted"
       end
 
-      assert generated_source(result, "lib/test/device_shadow.ex") =~
-               "device.tenant_id == ^actor(:tenant_id)"
+      generated_device = Module.concat(prefix, "Device")
+
+      assert transitions(generated_device) == transitions(SootCore.Device)
+      assert transitions(generated_device) != []
+
+      # The sibling references point at the generated modules.
+      assert Ash.Resource.Info.relationship(generated_device, :tenant).destination ==
+               Module.concat(prefix, "Tenant")
+
+      assert Ash.Resource.Info.relationship(generated_device, :shadow).destination ==
+               Module.concat(prefix, "DeviceShadow")
     end
 
     test "registers all six modules in config/config.exs under :soot_core" do

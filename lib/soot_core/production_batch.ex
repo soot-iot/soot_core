@@ -24,7 +24,8 @@ defmodule SootCore.ProductionBatch do
     domain: SootCore.Domain,
     data_layer: Ash.DataLayer.Ets,
     authorizers: [Ash.Policy.Authorizer],
-    extensions: [SootCore.Resource.ProductionBatch]
+    extensions: [SootCore.Resource.ProductionBatch],
+    fragments: [SootCore.DefaultPolicies.ProductionBatch]
 
   ets do
     private? false
@@ -129,18 +130,5 @@ defmodule SootCore.ProductionBatch do
       model: Map.get(row, "model") || batch.model || Keyword.get(opts, :default_model),
       metadata: metadata
     }
-  end
-
-  # Default policies (POLICY-SPEC §4.1).
-  policies do
-    bypass actor_attribute_equals(:role, :admin) do
-      authorize_if SootCore.Policies.SameTenant
-    end
-
-    policy always() do
-      access_type :strict
-      authorize_if actor_attribute_equals(:part, :batch_provisioner)
-      authorize_if actor_attribute_equals(:part, :seed)
-    end
   end
 end

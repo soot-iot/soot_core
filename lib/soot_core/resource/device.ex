@@ -11,26 +11,13 @@ defmodule SootCore.Resource.Device do
         use Ash.Resource,
           domain: MyApp.Domain,
           data_layer: AshPostgres.DataLayer,
-          extensions: [AshStateMachine, SootCore.Resource.Device]
+          authorizers: [Ash.Policy.Authorizer],
+          extensions: [SootCore.Resource.Device],
+          fragments: [SootCore.Device.Lifecycle, SootCore.DefaultPolicies.Device]
 
         postgres do
           table "devices"
           repo MyApp.Repo
-        end
-
-        state_machine do
-          initial_states [:unprovisioned]
-          default_initial_state :unprovisioned
-
-          transitions do
-            transition :bootstrap, from: :unprovisioned, to: :bootstrapped
-            transition :enroll, from: :bootstrapped, to: :operational
-            transition :quarantine, from: [:operational, :bootstrapped], to: :quarantined
-            transition :unquarantine, from: :quarantined, to: :operational
-            transition :retire,
-              from: [:operational, :quarantined, :bootstrapped],
-              to: :retired
-          end
         end
 
         soot_core do
@@ -44,11 +31,16 @@ defmodule SootCore.Resource.Device do
 
       config :soot_core, device: MyApp.Device
 
-  The consumer must list `AshStateMachine` and declare the `state_machine`
-  block themselves — the lifecycle is part of the resource's contract and
-  cannot be injected without compile-time knowledge of the consumer's
-  extension list. The default `SootCore.Device` declares the canonical
-  state machine; production overrides typically copy that block verbatim.
+  The lifecycle actions this extension injects (`bootstrap`, `enroll`,
+  `quarantine`, `unquarantine`, `retire`) need the `AshStateMachine`
+  extension and the matching transitions on the resource. The
+  `SootCore.Device.Lifecycle` fragment supplies both; a resource that
+  wants a different state machine lists `AshStateMachine` in
+  `extensions:` and declares its own `state_machine` block instead, which
+  must still allow those five transitions.
+
+  Policies are not injected either: `SootCore.DefaultPolicies.Device` is
+  the default set, see `SootCore.DefaultPolicies`.
 
   Sibling resources default to the in-library concretes
   (`SootCore.Tenant` / `SootCore.ProductionBatch` /

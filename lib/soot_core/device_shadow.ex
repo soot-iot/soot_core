@@ -23,22 +23,10 @@ defmodule SootCore.DeviceShadow do
     domain: SootCore.Domain,
     data_layer: Ash.DataLayer.Ets,
     authorizers: [Ash.Policy.Authorizer],
-    extensions: [SootCore.Resource.DeviceShadow]
+    extensions: [SootCore.Resource.DeviceShadow],
+    fragments: [SootCore.DefaultPolicies.DeviceShadow]
 
   ets do
     private? false
-  end
-
-  # Default policies (POLICY-SPEC §4.1).
-  policies do
-    bypass actor_attribute_equals(:role, :admin) do
-      authorize_if expr(device.tenant_id == ^actor(:tenant_id))
-    end
-
-    policy always() do
-      access_type :strict
-      authorize_if actor_attribute_equals(:part, :device_shadow_writer)
-      authorize_if actor_attribute_equals(:part, :seed)
-    end
   end
 end

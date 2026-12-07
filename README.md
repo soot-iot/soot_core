@@ -73,8 +73,42 @@ config :soot_core,
 ```
 
 The plugs and `import_csv/3` resolve the modules through
-`SootCore.tenant/0`, `SootCore.device/0` and friends. Policies are not
-injected by the extensions: each module carries its own `policies` block.
+`SootCore.tenant/0`, `SootCore.device/0` and friends.
+
+The extensions inject the schema only. Two things come from
+`Spark.Dsl.Fragment`s that the library's own resources and the
+installer-generated ones share, so there is one definition of each:
+
+* `SootCore.DefaultPolicies.<Resource>` holds the default policies.
+* `SootCore.Device.Lifecycle` holds the device state machine (and brings
+  in `AshStateMachine`).
+
+```elixir
+defmodule MyApp.Device do
+  use Ash.Resource,
+    domain: SootCore.Domain,
+    data_layer: AshPostgres.DataLayer,
+    authorizers: [Ash.Policy.Authorizer],
+    extensions: [SootCore.Resource.Device],
+    fragments: [SootCore.Device.Lifecycle, SootCore.DefaultPolicies.Device]
+
+  postgres do
+    table "devices"
+    repo MyApp.Repo
+  end
+
+  soot_core do
+    tenant MyApp.Tenant
+    production_batch MyApp.ProductionBatch
+    device_shadow MyApp.DeviceShadow
+  end
+end
+```
+
+A `policies` block in the resource adds to the fragment's policies; to
+replace them, drop the fragment and write the whole block yourself.
+`import_deps: [:soot_core]` in `.formatter.exs` keeps the `soot_core do
+... end` options free of parentheses.
 
 ## Plugs
 
@@ -103,14 +137,22 @@ actor is forbidden.
   names the subsystem (`:enroller`, `:batch_provisioner`,
   `:mtls_resolver`, `:device_shadow_writer`, `:seed`, ...). Each resource
   lists the parts it admits. `SootCore.Actors.system/1` builds one.
-* The default policies grant nothing to a `Device` actor. Resources that
-  devices act on directly have to add their own policy for it.
+* A device actor is the `Device` row that `SootCore.Plug.MTLS.Resolver`
+  assigns. While its state is `:operational` it may read its own
+  `Device` row, its own `Tenant` row and its own `DeviceShadow`; it may
+  not write anything and sees no other row. A device in any other state
+  (`:bootstrapped`, `:quarantined`, `:retired`, ...) is refused
+  everywhere, which is what makes quarantine a kill switch. Resources
+  that devices write to have to add their own policy for it.
+
+`SootCore.DefaultPolicies` documents the full matrix.
 
 ## Installer
 
 `mix igniter.install soot_core` registers `SootCore.Domain`, composes
 `ash_postgres.install`, generates the six AshPostgres-backed resource
-modules under `lib/<app>/` with the default policies, registers them under
+modules under `lib/<app>/` (each pulling in its `SootCore.DefaultPolicies`
+fragment), registers them under
 `config :soot_core`, sets `config :ash, default_string_length_count:
 :codepoints` if unset, and mounts `forward "/enroll", SootCore.Plug.Enroll`
 behind a `:device_mtls` pipeline in the Phoenix router.

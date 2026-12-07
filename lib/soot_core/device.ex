@@ -31,37 +31,10 @@ defmodule SootCore.Device do
     domain: SootCore.Domain,
     data_layer: Ash.DataLayer.Ets,
     authorizers: [Ash.Policy.Authorizer],
-    extensions: [AshStateMachine, SootCore.Resource.Device]
+    extensions: [SootCore.Resource.Device],
+    fragments: [SootCore.Device.Lifecycle, SootCore.DefaultPolicies.Device]
 
   ets do
     private? false
-  end
-
-  state_machine do
-    initial_states [:unprovisioned]
-    default_initial_state :unprovisioned
-
-    transitions do
-      transition :bootstrap, from: :unprovisioned, to: :bootstrapped
-      transition :enroll, from: :bootstrapped, to: :operational
-      transition :quarantine, from: [:operational, :bootstrapped], to: :quarantined
-      transition :unquarantine, from: :quarantined, to: :operational
-      transition :retire, from: [:operational, :quarantined, :bootstrapped], to: :retired
-    end
-  end
-
-  # Default policies (POLICY-SPEC §4.1).
-  policies do
-    bypass actor_attribute_equals(:role, :admin) do
-      authorize_if SootCore.Policies.SameTenant
-    end
-
-    policy always() do
-      access_type :strict
-      authorize_if actor_attribute_equals(:part, :enroller)
-      authorize_if actor_attribute_equals(:part, :batch_provisioner)
-      authorize_if actor_attribute_equals(:part, :mtls_resolver)
-      authorize_if actor_attribute_equals(:part, :seed)
-    end
   end
 end

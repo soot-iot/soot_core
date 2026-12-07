@@ -24,22 +24,10 @@ defmodule SootCore.Tenant do
     domain: SootCore.Domain,
     data_layer: Ash.DataLayer.Ets,
     authorizers: [Ash.Policy.Authorizer],
-    extensions: [SootCore.Resource.Tenant]
+    extensions: [SootCore.Resource.Tenant],
+    fragments: [SootCore.DefaultPolicies.Tenant]
 
   ets do
     private? false
-  end
-
-  # Default policies (POLICY-SPEC §4.1).
-  policies do
-    bypass actor_attribute_equals(:role, :admin) do
-      authorize_if SootCore.Policies.OwnTenant
-    end
-
-    policy always() do
-      access_type :strict
-      authorize_if actor_attribute_equals(:part, :enroller)
-      authorize_if actor_attribute_equals(:part, :seed)
-    end
   end
 end
