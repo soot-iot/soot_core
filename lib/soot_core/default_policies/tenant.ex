@@ -4,6 +4,8 @@ defmodule SootCore.DefaultPolicies.Tenant do
 
   * an admin: anything on its own tenant row;
   * an operational device: read its own tenant row;
+  * system part `:mtls_resolver`: read (the resolver refuses the devices
+    of a tenant that is not active);
   * system parts `:enroller` and `:seed`: anything.
 
   See `SootCore.DefaultPolicies` for how to use or replace it.
@@ -20,6 +22,10 @@ defmodule SootCore.DefaultPolicies.Tenant do
 
     bypass [action_type(:read), SootCore.Policies.OperationalDevice] do
       authorize_if SootCore.Policies.OwnTenant
+    end
+
+    bypass [action_type(:read), actor_attribute_equals(:part, :mtls_resolver)] do
+      authorize_if always()
     end
 
     policy always() do

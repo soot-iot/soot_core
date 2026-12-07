@@ -45,6 +45,60 @@ defmodule SootCore.Plug.MTLS.ResolverTest do
     assert conn.assigns.actor.id == ctx.device.id
   end
 
+  describe "tenant status" do
+    setup ctx do
+      {:ok, op_cert} =
+        AshPki.Certificate.issue(
+          ctx.intermediate.id,
+          op_csr_pem(),
+          %{template: :client, validity_days: 90},
+          authorize?: false
+        )
+
+      {:ok, _} = SootCore.Device.enroll(ctx.device, op_cert.id, authorize?: false)
+      {:ok, op_cert: op_cert}
+    end
+
+    test "a suspended tenant's devices stop resolving, and resolve again once reactivated",
+         ctx do
+      admin = SootCore.Actors.admin(ctx.tenant.id)
+      assert run(ctx.op_cert.certificate_pem).assigns.actor.id == ctx.device.id
+
+      {:ok, suspended} = SootCore.Tenant.suspend(ctx.tenant, actor: admin)
+
+      conn = run(ctx.op_cert.certificate_pem)
+      assert conn.halted
+      assert conn.status == 403
+      body = Jason.decode!(conn.resp_body)
+      assert body["error"] == "device_actor_unresolved"
+      assert body["reason"] =~ "tenant_not_active"
+      refute Map.has_key?(conn.assigns, :actor)
+
+      conn = run(ctx.op_cert.certificate_pem, require_device: :assign_only)
+      refute conn.halted
+      refute Map.has_key?(conn.assigns, :actor)
+      refute Map.has_key?(conn.assigns, :soot_core_device)
+
+      {:ok, _} = SootCore.Tenant.reactivate(suspended, actor: admin)
+      assert run(ctx.op_cert.certificate_pem).assigns.actor.id == ctx.device.id
+    end
+
+    test "an archived tenant's devices do not resolve", ctx do
+      {:ok, _} = SootCore.Tenant.archive(ctx.tenant, actor: SootCore.Actors.admin(ctx.tenant.id))
+
+      conn = run(ctx.op_cert.certificate_pem)
+      assert conn.halted
+      assert conn.status == 403
+    end
+
+    test "another tenant's suspension does not affect this one", ctx do
+      %{tenant: other} = Factories.fresh_tenant!("globex")
+      {:ok, _} = SootCore.Tenant.suspend(other, authorize?: false)
+
+      assert run(ctx.op_cert.certificate_pem).assigns.actor.id == ctx.device.id
+    end
+  end
+
   test "halts with 403 when the cert matches no device", ctx do
     # Issue a fresh cert that no device row references.
     {:ok, stray} =

@@ -179,6 +179,10 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       assert diff =~ "AshPki.Plug.MTLS"
       # ... authenticating against the application's own certificates.
       assert diff =~ "certificate: Test.Certificate"
+      # ... and resolving the device for downstream plugs without
+      # refusing the not yet operational devices that call /enroll.
+      assert diff =~
+               ~r/AshPki\.Plug\.MTLS.*SootCore\.Plug\.MTLS\.Resolver,\s*require_device: :assign_only/s
     end
 
     test "adds /enroll forward to the :device_mtls scope" do

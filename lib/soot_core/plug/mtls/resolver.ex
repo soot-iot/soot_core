@@ -32,8 +32,12 @@ defmodule SootCore.Plug.MTLS.Resolver do
       operator-overridable canonical Device.
 
     * `:require_device` — `:halt_with_403` (default), `:assign_only`,
-      or `{:halt_with, fn conn, reason -> conn end}`. Halt on no
-      matching row, or just leave `:actor` unset.
+      or `{:halt_with, fn conn, reason -> conn end}`. What to do when
+      no device is resolved: answer 403 `device_actor_unresolved`,
+      pass the connection on without `:actor` and `:soot_core_device`,
+      or call the function. Use `:assign_only` on a pipeline that also
+      serves `/enroll` or other routes that work without a device
+      actor; each downstream plug then decides for itself.
 
   ## Lookup
 
@@ -44,6 +48,12 @@ defmodule SootCore.Plug.MTLS.Resolver do
   Once a device has enrolled, its bootstrap certificate no longer
   resolves to it. The lookup runs as
   `SootCore.Actors.system(:mtls_resolver)`.
+
+  The device's tenant must be `:active`. The devices of a `:suspended`
+  or `:archived` tenant do not resolve (reason
+  `{:tenant_not_active, status}`), so suspending a tenant cuts off all
+  of its devices at once, and `reactivate` brings them back. The
+  assigned struct has its `:tenant` loaded.
 
   ## What the actor may do
 
@@ -89,10 +99,13 @@ defmodule SootCore.Plug.MTLS.Resolver do
       operational_certificate_id == ^cert_id or
         (bootstrap_certificate_id == ^cert_id and state == :bootstrapped)
     )
+    |> Ash.Query.load(:tenant)
     |> Ash.read_one(actor: SootCore.Actors.system(:mtls_resolver))
     |> case do
       {:ok, nil} -> {:error, :no_matching_device}
-      {:ok, device} -> {:ok, device}
+      {:ok, %{tenant: %{status: :active}} = device} -> {:ok, device}
+      {:ok, %{tenant: %{status: status}}} -> {:error, {:tenant_not_active, status}}
+      {:ok, _device} -> {:error, :tenant_not_found}
       {:error, _} = err -> err
     end
   end

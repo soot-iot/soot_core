@@ -47,7 +47,9 @@ defmodule Mix.Tasks.SootCore.Install.Docs do
         unset;
       * imports `:soot_core` in `.formatter.exs`;
       * in a Phoenix router, creates the `:device_mtls` pipeline
-        (`AshPki.Plug.MTLS` on the application's `Certificate` resource)
+        (`AshPki.Plug.MTLS` on the application's `Certificate` resource,
+        then `SootCore.Plug.MTLS.Resolver, require_device: :assign_only`,
+        which assigns the calling device for the plugs downstream)
         and mounts `forward "/enroll", SootCore.Plug.Enroll` behind it.
         Sibling installers (`soot_telemetry`, `soot_contracts`) add their
         own forwards into the same scope.
@@ -488,7 +490,13 @@ if Code.ensure_loaded?(Igniter) do
           Igniter.Libs.Phoenix.add_pipeline(
             igniter,
             :device_mtls,
-            "plug AshPki.Plug.MTLS, certificate: #{inspect(pki_certificate_module(igniter))}",
+            """
+            plug AshPki.Plug.MTLS, certificate: #{inspect(pki_certificate_module(igniter))}
+            # Assigns the calling device as `conn.assigns.actor` and
+            # `conn.assigns.soot_core_device`. `:assign_only` because /enroll
+            # shares this pipeline and works from the bootstrap certificate.
+            plug SootCore.Plug.MTLS.Resolver, require_device: :assign_only
+            """,
             router: router
           )
       end
@@ -542,9 +550,11 @@ if Code.ensure_loaded?(Igniter) do
       from the `SootCore.DefaultPolicies` fragments.
 
       The device-facing enrollment endpoint `/enroll` is mounted
-      behind a new `:device_mtls` Phoenix pipeline (mTLS via
-      `AshPki.Plug.MTLS`). Sibling Soot installers add their own
-      forwards into the same scope.
+      behind a new `:device_mtls` Phoenix pipeline: mTLS via
+      `AshPki.Plug.MTLS`, then `SootCore.Plug.MTLS.Resolver` in
+      `:assign_only` mode, which puts the calling device in
+      `conn.assigns.soot_core_device`. Sibling Soot installers add
+      their own forwards into the same scope.
 
       Next steps:
 
