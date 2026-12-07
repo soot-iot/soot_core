@@ -54,7 +54,8 @@ on `Ash.DataLayer.Ets` with a default set of policies.
 * `SootCore.EnrollmentToken` — single-use bootstrap credential. Plaintext
   is exposed once via `record.__metadata__[:plaintext_token]`; the stored
   row only holds the SHA-256 hash. A consumed or expired token no longer
-  resolves.
+  resolves. `consume` is a conditional write (unused and unexpired, as
+  stored), so on a database concurrent claims cannot both succeed.
 
 ### Using your own resource modules
 
@@ -114,12 +115,18 @@ replace them, drop the fragment and write the whole block yourself.
 
 * `SootCore.Plug.Enroll` — `POST /enroll`. Reads the bootstrap mTLS
   identity from `conn.assigns.ash_pki_actor` (set by `AshPki.Plug.MTLS`),
-  looks up the `EnrollmentToken`, signs the CSR with the tenant's issuing
-  CA, transitions the device to `:operational`, consumes the token and
-  returns the operational certificate and chain. A replayed, expired or
-  unknown token yields `403 invalid_token`; a token minted for another
-  device yields `403 token_device_mismatch`; a device that is not in
-  `:bootstrapped` state yields `409`.
+  checks the `EnrollmentToken`, the device and the CSR, then claims the
+  token, signs the CSR with the tenant's issuing CA and moves the device
+  to `:operational`, and returns the operational certificate and chain.
+  Those three writes are all-or-nothing: one transaction where the data
+  layer has them (AshPostgres), otherwise a per-device lock plus explicit
+  undo (the certificate is revoked, the token claim released). The token
+  is single-use, also under concurrency: of parallel requests with one
+  token, or with several tokens for one device, exactly one enrolls. A
+  replayed, expired or unknown token yields `403 invalid_token`; a token
+  minted for another device yields `403 token_device_mismatch`; a device
+  that is not in `:bootstrapped` state yields `409`; a malformed CSR
+  yields `400 invalid_csr`. The moduledoc lists every response.
 * `SootCore.Plug.MTLS.Resolver` — mounted after `AshPki.Plug.MTLS`.
   Resolves the verified certificate to its `Device` row and assigns it as
   `conn.assigns.actor`.

@@ -6,6 +6,8 @@ defmodule SootCore.Resource.Device.Transformers.Inject do
   alias SootCore.Resource.Device.Preparations
   alias Spark.Dsl.Transformer
 
+  import Ash.Expr, only: [expr: 1]
+
   @states [:unprovisioned, :bootstrapped, :operational, :quarantined, :retired]
 
   @impl true
@@ -153,10 +155,16 @@ defmodule SootCore.Resource.Device.Transformers.Inject do
            ),
          {:ok, dsl_state} <-
            Builder.add_new_action(dsl_state, :update, :enroll,
-             description: "Attach an operational certificate; transition to :operational.",
+             description:
+               "Attach an operational certificate; transition to :operational. " <>
+                 "The write itself requires the row to still be :bootstrapped, so of " <>
+                 "several concurrent enrollments of one device only one succeeds.",
              accept: [:operational_certificate_id],
              require_atomic?: false,
              changes: [
+               Builder.build_action_change(
+                 {Ash.Resource.Change.Filter, filter: expr(state == :bootstrapped)}
+               ),
                Builder.build_action_change(
                  {AshStateMachine.BuiltinChanges.TransitionState, target: :operational}
                )

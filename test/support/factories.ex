@@ -12,7 +12,13 @@ defmodule SootCore.Test.Factories do
           AshPki.Certificate,
           AshPki.CertificateAuthority,
           AshPki.RevocationList,
-          AshPki.EnrollmentToken
+          AshPki.EnrollmentToken,
+          SootCore.Test.Plain.EnrollmentToken,
+          SootCore.Test.Plain.Device,
+          SootCore.Test.Plain.Certificate,
+          SootCore.Test.Tx.EnrollmentToken,
+          SootCore.Test.Tx.Device,
+          SootCore.Test.Tx.Certificate
         ] do
       try do
         :ets.delete_all_objects(resource)
@@ -82,7 +88,8 @@ defmodule SootCore.Test.Factories do
 
   @doc """
   Issue a bootstrap cert from the tenant's intermediate, persist the
-  AshPki.Certificate row, and bootstrap a fresh device against it.
+  certificate row, and bootstrap a fresh device against it. Uses the
+  configured device, token and certificate resources.
   Returns `{device, bootstrap_private_key, plaintext_token}`.
   """
   def bootstrapped_device!(ctx, serial) do
@@ -93,7 +100,7 @@ defmodule SootCore.Test.Factories do
     csr_pem = X509.CSR.to_pem(csr)
 
     {:ok, bootstrap_cert} =
-      AshPki.Certificate.issue(
+      AshPki.certificate().issue(
         intermediate.id,
         csr_pem,
         %{template: :client, validity_days: 1},
@@ -101,9 +108,9 @@ defmodule SootCore.Test.Factories do
       )
 
     {:ok, device} =
-      SootCore.Device.create_unprovisioned(tenant.id, serial, authorize?: false)
+      SootCore.device().create_unprovisioned(tenant.id, serial, authorize?: false)
 
-    {:ok, device} = SootCore.Device.bootstrap(device, bootstrap_cert.id, authorize?: false)
+    {:ok, device} = SootCore.device().bootstrap(device, bootstrap_cert.id, authorize?: false)
 
     {:ok, et, plaintext} = mint_token(tenant.id, device.id)
 
@@ -120,7 +127,7 @@ defmodule SootCore.Test.Factories do
     valid_until = DateTime.utc_now() |> DateTime.add(valid_for_seconds, :second)
 
     {:ok, et} =
-      SootCore.EnrollmentToken.mint(tenant_id, device_id, valid_until, authorize?: false)
+      SootCore.enrollment_token().mint(tenant_id, device_id, valid_until, authorize?: false)
 
     plaintext = et.__metadata__[:plaintext_token]
     {:ok, et, plaintext}

@@ -78,9 +78,11 @@ defmodule SootCore.MixProject do
       {:plug, "~> 1.20"},
       {:jason, "~> 1.4"},
       {:nimble_csv, "~> 1.3"},
+      {:x509, "~> 0.9"},
       {:igniter, "~> 0.9", optional: true},
 
       # Dev / test
+      {:bandit, "~> 1.8", only: [:test]},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.40", only: [:dev], runtime: false},

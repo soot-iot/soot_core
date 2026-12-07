@@ -7,6 +7,24 @@ the project adheres to semantic versioning.
 ## [Unreleased]
 
 ### Changed
+- `SootCore.Plug.Enroll` is atomic and single-use. It claims the token
+  first, then issues the certificate, then transitions the device, as
+  one unit: a transaction when the token, device and certificate
+  resources all support one, otherwise a node-local per-device lock with
+  explicit undo (revoke the certificate, release the token). It used to
+  issue, transition and only then consume, without any of that, so a
+  late failure left an orphaned certificate and concurrent requests with
+  one token could both enroll.
+- `EnrollmentToken.consume` is a conditional write: it succeeds only
+  while the stored row is unused and unexpired, and fails with
+  `Ash.Error.Changes.StaleRecord` otherwise (it used to look only at the
+  struct it was handed, and did not check expiry). New action `release`
+  undoes a claim.
+- `Device.enroll` is a conditional write on `state == :bootstrapped`.
+- `SootCore.Plug.Enroll` responses: a malformed or badly signed CSR is
+  `400 invalid_csr` (was `500 issuance_failed`); a failed token claim is
+  `403 invalid_token`, `409 token_already_used` is gone; 5xx bodies
+  carry only `error`, the reason is logged instead of sent to the device.
 - The default policies live in one place: the `Spark.Dsl.Fragment`s
   `SootCore.DefaultPolicies.{Tenant,SerialScheme,ProductionBatch,Device,DeviceShadow,EnrollmentToken}`.
   The library resources and the modules `mix soot_core.install`

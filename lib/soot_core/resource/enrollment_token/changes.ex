@@ -27,19 +27,13 @@ defmodule SootCore.Resource.EnrollmentToken.Changes do
     end
   end
 
-  defmodule ValidateUnused do
+  defmodule Release do
     @moduledoc false
     use Ash.Resource.Change
 
     @impl true
     def change(changeset, _opts, _context) do
-      case Ash.Changeset.get_data(changeset, :used_at) do
-        nil ->
-          changeset
-
-        _ ->
-          Ash.Changeset.add_error(changeset, field: :used_at, message: "token already used")
-      end
+      Ash.Changeset.force_change_attribute(changeset, :used_at, nil)
     end
   end
 end

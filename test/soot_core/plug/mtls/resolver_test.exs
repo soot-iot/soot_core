@@ -1,11 +1,10 @@
 defmodule SootCore.Plug.MTLS.ResolverTest do
   use ExUnit.Case, async: false
   import Plug.Test
-  import Plug.Conn
 
-  alias AshPki.Plug.MTLS
   alias SootCore.Plug.MTLS.Resolver
   alias SootCore.Test.Factories
+  alias SootCore.Test.MTLS, as: TestMTLS
 
   setup do
     Factories.reset_ets!()
@@ -17,10 +16,7 @@ defmodule SootCore.Plug.MTLS.ResolverTest do
 
   defp run(conn_pem, opts \\ []) do
     conn(:get, "/")
-    |> put_req_header("x-client-cert", URI.encode(conn_pem, &URI.char_unreserved?/1))
-    |> MTLS.call(
-      MTLS.init(header_mode: {:enabled, "x-client-cert"}, require_known_certificate: true)
-    )
+    |> TestMTLS.authenticate(conn_pem, require_known_certificate: true)
     |> Resolver.call(Resolver.init(opts))
   end
 

@@ -22,9 +22,8 @@ defmodule SootCore.Plug.MTLS.Resolver do
       callers that prefer an explicit name.
 
   The cert-derived `AshPki.Plug.MTLS.Actor` stays in
-  `conn.assigns.ash_pki_actor` for endpoints that need the raw cert
-  (e.g. enrollment, where the device's operational cert may not yet
-  exist).
+  `conn.assigns.ash_pki_actor`. `SootCore.Plug.Enroll` works from that
+  and does not need this resolver.
 
   ## Options
 
@@ -38,12 +37,22 @@ defmodule SootCore.Plug.MTLS.Resolver do
 
   ## Lookup
 
-  The resolver matches the cert id against either
-  `operational_certificate_id` (operational devices) or
-  `bootstrap_certificate_id` (bootstrap devices that have not yet
-  enrolled). It runs as `SootCore.Actors.system(:mtls_resolver)` so
-  the lookup itself is policy-evaluable; no `authorize?: false`
-  bypass.
+  The certificate must be on file (`AshPki.Plug.MTLS` with
+  `require_known_certificate: true`, its default). The resolver matches
+  its id against `operational_certificate_id`, or against
+  `bootstrap_certificate_id` while the device is still `:bootstrapped`.
+  Once a device has enrolled, its bootstrap certificate no longer
+  resolves to it. The lookup runs as
+  `SootCore.Actors.system(:mtls_resolver)`.
+
+  ## What the actor may do
+
+  The resolver identifies the device; it does not judge its state. A
+  `:quarantined` or `:retired` device is still assigned, and the
+  policies then refuse it: the default policies
+  (`SootCore.DefaultPolicies`) admit a device actor only in state
+  `:operational`, and then only to read its own `Device`, `Tenant` and
+  `DeviceShadow` rows. The struct is the row as loaded for this request.
   """
 
   @behaviour Plug
@@ -77,7 +86,8 @@ defmodule SootCore.Plug.MTLS.Resolver do
   defp load_device(device_module, cert_id) do
     device_module
     |> Ash.Query.filter(
-      operational_certificate_id == ^cert_id or bootstrap_certificate_id == ^cert_id
+      operational_certificate_id == ^cert_id or
+        (bootstrap_certificate_id == ^cert_id and state == :bootstrapped)
     )
     |> Ash.read_one(actor: SootCore.Actors.system(:mtls_resolver))
     |> case do

@@ -7,6 +7,8 @@ defmodule SootCore.Resource.EnrollmentToken.Transformers.Inject do
   alias SootCore.Resource.EnrollmentToken.Preparations
   alias Spark.Dsl.Transformer
 
+  import Ash.Expr, only: [expr: 1]
+
   @impl true
   def before?(Ash.Resource.Transformers.CachePrimaryKey), do: true
   def before?(_), do: false
@@ -88,16 +90,31 @@ defmodule SootCore.Resource.EnrollmentToken.Transformers.Inject do
            ),
          {:ok, dsl_state} <-
            Builder.add_new_action(dsl_state, :update, :consume,
-             description: "Mark the token used. Errors if already consumed.",
+             description:
+               "Claim the token: stamp used_at, but only if it is unused and unexpired. " <>
+                 "The condition is part of the write, so of several concurrent claims one wins " <>
+                 "and the rest get a stale-record error.",
              accept: [],
              require_atomic?: false,
              changes: [
-               Builder.build_action_change(Changes.ValidateUnused),
+               Builder.build_action_change(
+                 {Ash.Resource.Change.Filter,
+                  filter: expr(is_nil(used_at) and valid_until > now())}
+               ),
                Builder.build_action_change(
                  {Ash.Resource.Change.SetAttribute,
                   attribute: :used_at, value: &DateTime.utc_now/0}
                )
              ]
+           ),
+         {:ok, dsl_state} <-
+           Builder.add_new_action(dsl_state, :update, :release,
+             description:
+               "Undo a claim made by consume. Compensation for an enrollment that failed " <>
+                 "after claiming the token on a data layer without transactions.",
+             accept: [],
+             require_atomic?: false,
+             changes: [Builder.build_action_change(Changes.Release)]
            ) do
       Builder.add_new_action(dsl_state, :read, :find_active,
         description: "Look up a not-yet-used, not-yet-expired token by its plaintext.",
@@ -115,7 +132,8 @@ defmodule SootCore.Resource.EnrollmentToken.Transformers.Inject do
            Builder.add_new_interface(dsl_state, :mint,
              args: [:tenant_id, :device_id, :valid_until]
            ),
-         {:ok, dsl_state} <- Builder.add_new_interface(dsl_state, :consume) do
+         {:ok, dsl_state} <- Builder.add_new_interface(dsl_state, :consume),
+         {:ok, dsl_state} <- Builder.add_new_interface(dsl_state, :release) do
       Builder.add_new_interface(dsl_state, :find_active, args: [:token])
     end
   end

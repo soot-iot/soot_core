@@ -1,10 +1,12 @@
 defmodule SootCore.Plug.EnrollTest do
   use ExUnit.Case, async: false
+
+  @moduletag capture_log: true
   import Plug.Test
   import Plug.Conn
 
-  alias AshPki.Plug.MTLS
   alias SootCore.Test.Factories
+  alias SootCore.Test.MTLS, as: TestMTLS
 
   setup do
     Factories.reset_ets!()
@@ -19,10 +21,7 @@ defmodule SootCore.Plug.EnrollTest do
 
     conn(:post, "/enroll", Jason.encode!(body))
     |> put_req_header("content-type", "application/json")
-    |> put_req_header("x-client-cert", URI.encode(pem, &URI.char_unreserved?/1))
-    |> MTLS.call(
-      MTLS.init(header_mode: {:enabled, "x-client-cert"}, require_known_certificate: true)
-    )
+    |> TestMTLS.authenticate(pem, require_known_certificate: true)
     |> SootCore.Plug.Enroll.call([])
   end
 
@@ -138,15 +137,79 @@ defmodule SootCore.Plug.EnrollTest do
     assert Jason.decode!(conn.resp_body)["error"] == "missing_fields"
   end
 
+  test "a CSR that is not PEM, or whose signature does not verify → 400, token not spent",
+       ctx do
+    conn =
+      run_enroll(ctx.bootstrap_certificate, %{
+        "token" => ctx.plaintext_token,
+        "csr_pem" => "not a csr"
+      })
+
+    assert conn.status == 400
+    assert Jason.decode!(conn.resp_body)["error"] == "invalid_csr"
+
+    # A CSR carrying someone else's public key: the self-signature fails.
+    {_priv, csr_pem} = issue_csr_pem()
+    other_public = X509.PrivateKey.new_ec(:secp256r1) |> X509.PublicKey.derive()
+
+    forged =
+      csr_pem
+      |> X509.CSR.from_pem!()
+      |> put_in(
+        [
+          Access.elem(1),
+          Access.elem(3)
+        ],
+        X509.PublicKey.wrap(other_public, :CertificationRequestInfo_subjectPKInfo)
+      )
+      |> X509.CSR.to_pem()
+
+    conn =
+      run_enroll(ctx.bootstrap_certificate, %{"token" => ctx.plaintext_token, "csr_pem" => forged})
+
+    assert conn.status == 400
+    assert Jason.decode!(conn.resp_body)["error"] == "invalid_csr"
+
+    {:ok, et} = Ash.get(SootCore.EnrollmentToken, ctx.enrollment_token.id, authorize?: false)
+    assert is_nil(et.used_at)
+    {:ok, certs} = Ash.read(AshPki.Certificate, authorize?: false)
+    assert length(certs) == 1
+  end
+
+  test "a server-side failure does not describe itself to the device", ctx do
+    {_priv, csr_pem} = issue_csr_pem()
+    pem = ctx.bootstrap_certificate.certificate_pem
+
+    authenticated =
+      conn(
+        :post,
+        "/enroll",
+        Jason.encode!(%{"token" => ctx.plaintext_token, "csr_pem" => csr_pem})
+      )
+      |> put_req_header("content-type", "application/json")
+      |> TestMTLS.authenticate(pem, require_known_certificate: true)
+
+    refute authenticated.halted
+
+    # The tenant's issuing CA disappears before the certificate is issued.
+    :ok = Ash.destroy(ctx.intermediate, authorize?: false)
+
+    conn = SootCore.Plug.Enroll.call(authenticated, [])
+
+    assert conn.status == 500
+    assert Jason.decode!(conn.resp_body) == %{"error" => "issuance_failed"}
+
+    {:ok, et} = Ash.get(SootCore.EnrollmentToken, ctx.enrollment_token.id, authorize?: false)
+    assert is_nil(et.used_at)
+    {:ok, device} = Ash.get(SootCore.Device, ctx.device.id, authorize?: false)
+    assert device.state == :bootstrapped
+  end
+
   test "non-POST → 405", ctx do
     conn =
       conn(:get, "/enroll")
-      |> put_req_header(
-        "x-client-cert",
-        URI.encode(ctx.bootstrap_certificate.certificate_pem, &URI.char_unreserved?/1)
-      )
-      |> MTLS.call(
-        MTLS.init(header_mode: {:enabled, "x-client-cert"}, require_known_certificate: true)
+      |> TestMTLS.authenticate(ctx.bootstrap_certificate.certificate_pem,
+        require_known_certificate: true
       )
       |> SootCore.Plug.Enroll.call([])
 
@@ -170,10 +233,7 @@ defmodule SootCore.Plug.EnrollTest do
     conn =
       conn(:post, "/enroll", "{not json")
       |> put_req_header("content-type", "application/json")
-      |> put_req_header("x-client-cert", URI.encode(pem, &URI.char_unreserved?/1))
-      |> MTLS.call(
-        MTLS.init(header_mode: {:enabled, "x-client-cert"}, require_known_certificate: true)
-      )
+      |> TestMTLS.authenticate(pem, require_known_certificate: true)
       |> SootCore.Plug.Enroll.call([])
 
     assert conn.status == 400
@@ -253,13 +313,7 @@ defmodule SootCore.Plug.EnrollTest do
         Jason.encode!(%{"token" => ctx.plaintext_token, "csr_pem" => csr_pem})
       )
       |> put_req_header("content-type", "application/json")
-      |> put_req_header("x-client-cert", URI.encode(bootstrap_pem, &URI.char_unreserved?/1))
-      |> MTLS.call(
-        MTLS.init(
-          header_mode: {:enabled, "x-client-cert"},
-          require_known_certificate: false
-        )
-      )
+      |> TestMTLS.authenticate(bootstrap_pem, require_known_certificate: false)
       |> SootCore.Plug.Enroll.call([])
 
     assert conn.status == 401
