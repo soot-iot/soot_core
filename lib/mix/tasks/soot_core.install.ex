@@ -102,6 +102,7 @@ if Code.ensure_loaded?(Igniter) do
       igniter
       |> Igniter.Project.Formatter.import_dep(:soot_core)
       |> register_domain()
+      |> configure_ash()
       |> compose_ash_postgres()
       |> generate_consumer_resources()
       |> register_consumer_resources()
@@ -121,6 +122,18 @@ if Code.ensure_loaded?(Igniter) do
         updater: fn list ->
           Igniter.Code.List.prepend_new_to_list(list, SootCore.Domain)
         end
+      )
+    end
+
+    # Ash >= 3.39 refuses to compile resources unless the host picks how
+    # string length is counted. Leaves an existing choice alone.
+    defp configure_ash(igniter) do
+      Igniter.Project.Config.configure_new(
+        igniter,
+        "config.exs",
+        :ash,
+        [:default_string_length_count],
+        :codepoints
       )
     end
 
@@ -562,7 +575,7 @@ else
     def run(_argv) do
       Mix.shell().error("""
       The task `soot_core.install` requires igniter. Add
-      `{:igniter, "~> 0.6"}` to your project deps and try again, or
+      `{:igniter, "~> 0.9"}` to your project deps and try again, or
       invoke via:
 
           mix igniter.install soot_core

@@ -86,6 +86,15 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       assert diff =~ "SootCore.Domain"
       assert diff =~ "ash_domains:"
     end
+
+    test "sets Ash's string length counting, which Ash >= 3.39 requires" do
+      result =
+        project_with_router()
+        |> Igniter.compose_task("soot_core.install", [])
+
+      diff = diff(result, only: "config/config.exs")
+      assert diff =~ "default_string_length_count: :codepoints"
+    end
   end
 
   describe "formatter import" do
