@@ -29,8 +29,8 @@ defmodule SootCore.Test.Factories do
   end
 
   # Factories use `authorize?: false` for setup. Allowed in
-  # `test/support/` per POLICY-SPEC §5.1; mirrors upstream Ash test
-  # convention.
+  # `test/support/` by the NoAuthorizeFalse credo check; mirrors upstream
+  # Ash test convention.
 
   def fresh_tenant!(slug \\ "acme") do
     {:ok, root} =

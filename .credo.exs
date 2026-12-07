@@ -76,7 +76,7 @@
           {Credo.Check.Consistency.SpaceInParentheses, []},
           {Credo.Check.Consistency.TabsOrSpaces, []},
 
-          # POLICY-SPEC §7: production code never bypasses Ash policies.
+          # Production code never bypasses Ash policies.
           {SootCore.Credo.NoAuthorizeFalse, []},
 
           #

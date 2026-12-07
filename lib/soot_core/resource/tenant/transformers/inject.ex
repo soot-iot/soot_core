@@ -31,8 +31,7 @@ defmodule SootCore.Resource.Tenant.Transformers.Inject do
     with {:ok, dsl_state} <- ensure_uuid_primary_key(dsl_state),
          {:ok, dsl_state} <-
            Builder.add_new_attribute(dsl_state, :slug, :string,
-             description:
-               "URL-safe tenant identifier; appears in topics, SANs, ClickHouse row policies.",
+             description: "URL-safe tenant identifier, unique across tenants.",
              allow_nil?: false,
              public?: true,
              constraints: [match: ~r/^[a-z][a-z0-9-]{1,62}$/]

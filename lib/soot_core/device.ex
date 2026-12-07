@@ -11,11 +11,17 @@ defmodule SootCore.Device do
                                        retired
 
   - `unprovisioned`: row exists, no cert.
-  - `bootstrapped`: bootstrap cert issued; the device may only call `/enroll`.
-  - `operational`: operational cert in hand; full telemetry/command rights.
-  - `quarantined`: a fast kill switch (policies refuse the device); cert
-    not yet revoked.
-  - `retired`: end-of-life; cert revoked, row retained for audit.
+  - `bootstrapped`: bootstrap cert attached; the device may only call
+    `/enroll`.
+  - `operational`: operational cert in hand. As an actor the device may
+    read its own row, tenant and shadow (`SootCore.DefaultPolicies`).
+  - `quarantined`: a fast kill switch. The certificates stay valid, but
+    the policies refuse the device as an actor.
+  - `retired`: end-of-life. `retire` revokes the device's bootstrap and
+    operational certificates (reason `:cessation_of_operation`); the row
+    is retained for audit. Publishing a CRL is `ash_pki`'s business.
+
+  The state machine itself is `SootCore.Device.Lifecycle`.
 
   The schema (attributes, identities, relationships, lifecycle actions) is
   provided by the `SootCore.Resource.Device` extension. This default uses

@@ -40,12 +40,16 @@ on `Ash.DataLayer.Ets` with a default set of policies.
   validate a serial during CSV import.
 * `SootCore.ProductionBatch` — manufacturing batch. `import_csv/3`
   bulk-creates `Device` rows in `:unprovisioned` state, skipping rows that
-  fail validation and reporting them with line numbers.
+  fail validation and reporting them with line numbers. Only an `:open`
+  batch takes devices.
 * `SootCore.Device` — the unit. Drives the state machine:
 
       unprovisioned → bootstrapped → operational ⇄ quarantined
                                           ↓
                                        retired
+
+  `quarantine` leaves the certificates valid and relies on the policies
+  refusing the device; `retire` revokes them.
 
 * `SootCore.DeviceShadow` — durable backing for the device shadow
   (`desired` / `reported` maps; version counter; `last_reported_at`).
@@ -129,7 +133,8 @@ replace them, drop the fragment and write the whole block yourself.
   yields `400 invalid_csr`. The moduledoc lists every response.
 * `SootCore.Plug.MTLS.Resolver` — mounted after `AshPki.Plug.MTLS`.
   Resolves the verified certificate to its `Device` row and assigns it as
-  `conn.assigns.actor`.
+  `conn.assigns.actor`. A device is found by its operational certificate,
+  or by its bootstrap certificate while it is still `:bootstrapped`.
 
 ## Actors and policies
 
@@ -202,7 +207,9 @@ mix credo --strict
 mix dialyzer
 ```
 
-The tests run on the ETS-backed default resources and need no services.
+The tests run on ETS-backed resources and need no services. The
+end-to-end mTLS test starts an HTTPS server (Bandit, a test-only
+dependency) on a loopback port.
 
 ## Out of scope
 

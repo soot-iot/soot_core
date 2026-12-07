@@ -98,4 +98,64 @@ defmodule SootCore.DeviceTest do
     assert length(devices) == 2
     assert Enum.all?(devices, &(&1.tenant_id == t1.id))
   end
+
+  describe "retire" do
+    setup %{tenant: t} do
+      ctx = %{
+        tenant: t,
+        intermediate: Ash.get!(AshPki.CertificateAuthority, t.issuing_ca_id, authorize?: false)
+      }
+
+      bootstrap = SootCore.Test.Factories.bootstrapped_device!(ctx, "RETIRE-1")
+
+      csr_pem =
+        X509.PrivateKey.new_ec(:secp256r1) |> X509.CSR.new("/CN=RETIRE-1") |> X509.CSR.to_pem()
+
+      {:ok, operational} =
+        AshPki.Certificate.issue(ctx.intermediate.id, csr_pem, %{template: :client},
+          authorize?: false
+        )
+
+      {:ok, device} = SootCore.Device.enroll(bootstrap.device, operational.id, authorize?: false)
+      {:ok, device: device, bootstrap: bootstrap.bootstrap_certificate, operational: operational}
+    end
+
+    defp status(cert), do: Ash.get!(AshPki.Certificate, cert.id, authorize?: false).status
+
+    test "revokes the bootstrap and the operational certificate", ctx do
+      admin = SootCore.Actors.admin(ctx.device.tenant_id)
+      assert {:ok, retired} = SootCore.Device.retire(ctx.device, actor: admin)
+      assert retired.state == :retired
+
+      for cert <- [ctx.bootstrap, ctx.operational] do
+        row = Ash.get!(AshPki.Certificate, cert.id, authorize?: false)
+        assert row.status == :revoked
+        assert row.revocation_reason == :cessation_of_operation
+      end
+    end
+
+    test "quarantine leaves the certificates alone", ctx do
+      assert {:ok, _} = SootCore.Device.quarantine(ctx.device, authorize?: false)
+      assert status(ctx.bootstrap) == :active
+      assert status(ctx.operational) == :active
+    end
+
+    test "copes with certificates that are already revoked or have no row", ctx do
+      {:ok, _} = AshPki.Certificate.revoke(ctx.operational, authorize?: false)
+      :ok = Ash.destroy(ctx.bootstrap, authorize?: false)
+
+      assert {:ok, retired} = SootCore.Device.retire(ctx.device, authorize?: false)
+      assert retired.state == :retired
+    end
+
+    test "a device that cannot be retired keeps its certificates", ctx do
+      {:ok, retired} = SootCore.Device.retire(ctx.device, authorize?: false)
+      assert {:error, _} = SootCore.Device.retire(retired, authorize?: false)
+
+      {:ok, fresh} =
+        SootCore.Device.create_unprovisioned(ctx.device.tenant_id, "RETIRE-2", authorize?: false)
+
+      assert {:error, _} = SootCore.Device.retire(fresh, authorize?: false)
+    end
+  end
 end

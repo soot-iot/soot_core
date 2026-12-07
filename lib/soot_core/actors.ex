@@ -24,8 +24,8 @@ defmodule SootCore.Actors do
   apps that generate their own `MyApp.Actors` (via `mix soot.install`)
   use that module in their own code only.
 
-  The actor contract and per-resource policy matrix are specified in
-  `POLICY-SPEC.md` in the `soot` repository.
+  `SootCore.DefaultPolicies` documents what each kind of actor may do
+  on the `soot_core` resources.
   """
 
   alias SootCore.Actors.System

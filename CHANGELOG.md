@@ -59,6 +59,17 @@ the project adheres to semantic versioning.
   :codepoints` in the host application when it is unset.
 
 ### Fixed
+- `Device.retire` revokes the device's bootstrap and operational
+  certificates, as the `SootCore.Device` documentation always said it
+  did. It used to change the state only.
+- `SootCore.Plug.MTLS.Resolver` no longer resolves an enrolled device
+  from its bootstrap certificate; only a `:bootstrapped` device is found
+  by it.
+- `ProductionBatch.import_csv/3` refuses a batch that is not `:open`
+  with `{:error, {:batch_not_open, status}}`. A closed batch used to
+  keep accepting devices.
+- The mount example in `SootCore.Plug.Enroll`'s documentation called
+  `Plug.Builder.compile/1`, which does not exist.
 - `SootCore.Plug.Enroll` issued certificates without an actor, which
   ash_pki's policies forbid, so every enrollment answered 500. It now
   acts as the `:issuer` system actor, resolves the certificate resources

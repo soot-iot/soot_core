@@ -10,7 +10,9 @@ defmodule SootCore.Resource.Tenant do
         use Ash.Resource,
           domain: MyApp.Domain,
           data_layer: AshPostgres.DataLayer,
-          extensions: [SootCore.Resource.Tenant]
+          authorizers: [Ash.Policy.Authorizer],
+          extensions: [SootCore.Resource.Tenant],
+          fragments: [SootCore.DefaultPolicies.Tenant]
 
         postgres do
           table "tenants"

@@ -3,9 +3,8 @@ defmodule SootCore.Tenant do
   Default `Tenant` resource shipped with `soot_core`.
 
   Top-level isolation boundary. Every device, batch, and serial scheme is
-  owned by a tenant. The tenant slug shows up in cert SANs
-  (`URI:device://tenant-acme/devices/SN12345`), in MQTT topic prefixes,
-  and in ClickHouse row policies.
+  owned by a tenant. The slug is the tenant's URL-safe public name;
+  other Soot libraries use it in MQTT topic prefixes and the like.
 
   Multi-tenancy is mandatory from the start of `soot_core`; retrofitting it
   is painful, so the resource is required even for single-tenant

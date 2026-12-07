@@ -97,6 +97,15 @@ defmodule SootCore.ProductionBatchTest do
     _ = s
   end
 
+  test "a closed batch takes no more devices", %{batch: b} do
+    {:ok, _} = SootCore.ProductionBatch.close(b, authorize?: false)
+
+    assert {:error, {:batch_not_open, :closed}} =
+             SootCore.ProductionBatch.import_csv(b.id, "serial\nACME-EU-WIDGET-0001-000001\n")
+
+    assert {:ok, []} = SootCore.Device.for_tenant(b.tenant_id, authorize?: false)
+  end
+
   test "close transitions status to :closed", %{batch: b} do
     assert b.status == :open
     {:ok, closed} = SootCore.ProductionBatch.close(b, authorize?: false)

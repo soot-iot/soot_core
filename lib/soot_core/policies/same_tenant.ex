@@ -11,10 +11,9 @@ defmodule SootCore.Policies.SameTenant do
         end
       end
 
-  The actor is expected to carry a `:tenant_id` field (atom or string key).
-  Devices going through `SootCore.Plug.Enroll` and the operational
-  endpoints have their tenant resolved from the cert SAN before any Ash
-  call; admin actors carry it from their auth system.
+  The actor is expected to carry a `:tenant_id` field. Admin actors get
+  it from the host's auth system; a `Device` actor has it as an
+  attribute. An actor without one matches nothing.
   """
 
   use Ash.Policy.FilterCheck

@@ -3,6 +3,7 @@ defmodule SootCore.Resource.Device.Transformers.Inject do
   use Spark.Dsl.Transformer
 
   alias Ash.Resource.Builder
+  alias SootCore.Resource.Device.Changes
   alias SootCore.Resource.Device.Preparations
   alias Spark.Dsl.Transformer
 
@@ -192,9 +193,12 @@ defmodule SootCore.Resource.Device.Transformers.Inject do
            ),
          {:ok, dsl_state} <-
            Builder.add_new_action(dsl_state, :update, :retire,
+             description:
+               "End of life: revoke the device's certificates, transition to :retired.",
              accept: [],
              require_atomic?: false,
              changes: [
+               Builder.build_action_change(Changes.RevokeCertificates),
                Builder.build_action_change(
                  {AshStateMachine.BuiltinChanges.TransitionState, target: :retired}
                )

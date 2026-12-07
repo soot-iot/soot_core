@@ -47,7 +47,8 @@ defmodule SootCore.ProductionBatch do
   Returns `{:ok, %{inserted: count, errors: [...]}}`. Rows that fail
   validation are skipped; their error is included in `errors` as
   `{line_number, reason}`. An empty blob (no header row) returns
-  `{:error, :empty_csv}`.
+  `{:error, :empty_csv}`. Only an `:open` batch takes devices: a closed
+  or archived one returns `{:error, {:batch_not_open, status}}`.
 
   Options:
 
@@ -66,6 +67,7 @@ defmodule SootCore.ProductionBatch do
     actor = SootCore.Actors.system(:batch_provisioner)
 
     with {:ok, batch} <- Ash.get(batch_module, batch_id, actor: actor),
+         :ok <- check_open(batch),
          {:ok, scheme} <-
            Ash.get(scheme_module, batch.serial_scheme_id, actor: actor),
          [header | rows] <- __MODULE__.CSV.parse_string(csv_blob, skip_headers: false) do
@@ -84,6 +86,9 @@ defmodule SootCore.ProductionBatch do
       {:error, _} = error -> error
     end
   end
+
+  defp check_open(%{status: :open}), do: :ok
+  defp check_open(%{status: status}), do: {:error, {:batch_not_open, status}}
 
   defp accumulate_row({row, line_no}, acc, header, batch, scheme, device_module, actor, opts) do
     row_map = header |> Enum.zip(row) |> Map.new()
