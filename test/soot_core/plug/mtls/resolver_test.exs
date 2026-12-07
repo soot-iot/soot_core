@@ -35,10 +35,12 @@ defmodule SootCore.Plug.MTLS.ResolverTest do
 
   test "resolves the operational certificate after enrollment", ctx do
     {:ok, op_cert} =
-      AshPki.Certificate.issue(ctx.intermediate.id, op_csr_pem(), %{
-        template: :client,
-        validity_days: 90
-      })
+      AshPki.Certificate.issue(
+        ctx.intermediate.id,
+        op_csr_pem(),
+        %{template: :client, validity_days: 90},
+        authorize?: false
+      )
 
     {:ok, _} = SootCore.Device.enroll(ctx.device, op_cert.id, authorize?: false)
     conn = run(op_cert.certificate_pem)
@@ -50,10 +52,12 @@ defmodule SootCore.Plug.MTLS.ResolverTest do
   test "halts with 403 when the cert matches no device", ctx do
     # Issue a fresh cert that no device row references.
     {:ok, stray} =
-      AshPki.Certificate.issue(ctx.intermediate.id, op_csr_pem(), %{
-        template: :client,
-        validity_days: 90
-      })
+      AshPki.Certificate.issue(
+        ctx.intermediate.id,
+        op_csr_pem(),
+        %{template: :client, validity_days: 90},
+        authorize?: false
+      )
 
     conn = run(stray.certificate_pem)
 
@@ -66,10 +70,12 @@ defmodule SootCore.Plug.MTLS.ResolverTest do
 
   test ":assign_only mode leaves the conn unhalted with no :actor assign", ctx do
     {:ok, stray} =
-      AshPki.Certificate.issue(ctx.intermediate.id, op_csr_pem(), %{
-        template: :client,
-        validity_days: 90
-      })
+      AshPki.Certificate.issue(
+        ctx.intermediate.id,
+        op_csr_pem(),
+        %{template: :client, validity_days: 90},
+        authorize?: false
+      )
 
     conn = run(stray.certificate_pem, require_device: :assign_only)
 

@@ -78,7 +78,37 @@ defmodule SootCore.Plug.EnrollTest do
     assert run_enroll(ctx.bootstrap_certificate, body).status == 200
 
     second = run_enroll(ctx.bootstrap_certificate, body)
-    assert second.status in [403, 409]
+    assert second.status == 403
+    assert Jason.decode!(second.resp_body)["error"] == "invalid_token"
+  end
+
+  test "a device that is not bootstrapped is rejected before a cert is issued", ctx do
+    {:ok, _} = SootCore.Device.quarantine(ctx.device, authorize?: false)
+    {:ok, before} = Ash.read(AshPki.Certificate, authorize?: false)
+    {_priv, csr_pem} = issue_csr_pem()
+
+    conn =
+      run_enroll(ctx.bootstrap_certificate, %{
+        "token" => ctx.plaintext_token,
+        "csr_pem" => csr_pem
+      })
+
+    assert conn.status == 409
+    assert Jason.decode!(conn.resp_body)["error"] == "transition_failed"
+
+    {:ok, after_enroll} = Ash.read(AshPki.Certificate, authorize?: false)
+    assert length(after_enroll) == length(before)
+  end
+
+  test "an oversized body → 413", ctx do
+    conn =
+      run_enroll(ctx.bootstrap_certificate, %{
+        "token" => ctx.plaintext_token,
+        "csr_pem" => String.duplicate("a", 70_000)
+      })
+
+    assert conn.status == 413
+    assert Jason.decode!(conn.resp_body)["error"] == "body_too_large"
   end
 
   test "token bound to another device is rejected", ctx do

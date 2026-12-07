@@ -26,7 +26,17 @@ defmodule SootCore.Plug.Enroll do
 
   The device row's bootstrap_certificate_id must match the cert presented at
   the TLS layer; that link binds the token to the calling device. The
-  token is single-use; replay yields 409.
+  token is single-use: once consumed it no longer resolves, so a replay
+  yields 403 `invalid_token`.
+
+  The steps run in order (issue the certificate, transition the device,
+  consume the token) and are not wrapped in a transaction. A device that
+  is not in `:bootstrapped` state is rejected with 409 before anything is
+  issued.
+
+  The certificate and its issuing CA are resolved through
+  `AshPki.certificate/0` and `AshPki.certificate_authority/0`, so a host
+  application's registered PKI resources are used.
   """
 
   @behaviour Plug
@@ -35,6 +45,8 @@ defmodule SootCore.Plug.Enroll do
   require Logger
 
   alias AshPki.Plug.MTLS.Actor
+
+  @max_body_bytes 64 * 1024
 
   @impl true
   def init(opts), do: opts
@@ -46,6 +58,7 @@ defmodule SootCore.Plug.Enroll do
          {:ok, token, csr_pem} <- parse_body(body),
          {:ok, et} <- find_token(token),
          {:ok, device} <- load_device(actor, et),
+         :ok <- check_enrollable(device),
          {:ok, tenant} <- load_tenant(device),
          {:ok, leaf, chain} <- issue_operational_cert(tenant, csr_pem),
          {:ok, device} <- transition_device(device, leaf),
@@ -69,10 +82,11 @@ defmodule SootCore.Plug.Enroll do
   defp fetch_actor(_), do: {:error, :missing_mtls_actor}
 
   defp read_json_body(conn) do
-    {:ok, raw, _conn} = Plug.Conn.read_body(conn, length: 64 * 1024)
-
-    case Jason.decode(raw) do
-      {:ok, body} when is_map(body) -> {:ok, body}
+    with {:ok, raw, _conn} <- Plug.Conn.read_body(conn, length: @max_body_bytes),
+         {:ok, body} when is_map(body) <- Jason.decode(raw) do
+      {:ok, body}
+    else
+      {:more, _partial, _conn} -> {:error, :body_too_large}
       _ -> {:error, :invalid_json_body}
     end
   end
@@ -106,6 +120,11 @@ defmodule SootCore.Plug.Enroll do
     end
   end
 
+  defp check_enrollable(%{state: :bootstrapped}), do: :ok
+
+  defp check_enrollable(%{state: state}),
+    do: {:error, {:device_transition_failed, {:invalid_state, state}}}
+
   defp load_tenant(device) do
     case Ash.get(SootCore.tenant(), device.tenant_id, actor: enroller()) do
       {:ok, %{status: :active, issuing_ca_id: ca_id} = tenant}
@@ -124,23 +143,14 @@ defmodule SootCore.Plug.Enroll do
   end
 
   defp issue_operational_cert(tenant, csr_pem) do
-    case AshPki.Certificate.issue(tenant.issuing_ca_id, csr_pem, %{
-           template: :client,
-           validity_days: 90
-         }) do
-      {:ok, leaf} ->
-        chain_pem = build_chain_pem(leaf, tenant.issuing_ca_id)
-        {:ok, leaf, chain_pem}
+    ca_id = tenant.issuing_ca_id
+    attrs = %{template: :client, validity_days: 90}
 
-      {:error, reason} ->
-        {:error, {:cert_issuance_failed, reason}}
-    end
-  end
-
-  defp build_chain_pem(leaf, ca_id) do
-    case Ash.get(AshPki.CertificateAuthority, ca_id, actor: enroller()) do
-      {:ok, ca} -> leaf.certificate_pem <> ca.certificate_pem
-      _ -> leaf.certificate_pem
+    with {:ok, ca} <- Ash.get(AshPki.certificate_authority(), ca_id, actor: issuer()),
+         {:ok, leaf} <- AshPki.certificate().issue(ca_id, csr_pem, attrs, actor: issuer()) do
+      {:ok, leaf, leaf.certificate_pem <> ca.certificate_pem}
+    else
+      {:error, reason} -> {:error, {:cert_issuance_failed, reason}}
     end
   end
 
@@ -159,6 +169,10 @@ defmodule SootCore.Plug.Enroll do
   end
 
   defp enroller, do: SootCore.Actors.system(:enroller)
+
+  # ash_pki's policies admit the `:issuer` part for reading the CA and
+  # creating the certificate.
+  defp issuer, do: SootCore.Actors.system(:issuer)
 
   defp respond(conn, status, body) do
     conn
@@ -181,6 +195,7 @@ defmodule SootCore.Plug.Enroll do
   defp status_for(:missing_mtls_actor), do: {401, "mtls_required"}
   defp status_for(:bootstrap_cert_not_on_file), do: {401, "unknown_cert"}
   defp status_for(:invalid_json_body), do: {400, "invalid_body"}
+  defp status_for(:body_too_large), do: {413, "body_too_large"}
   defp status_for(:missing_required_fields), do: {400, "missing_fields"}
   defp status_for(:invalid_or_expired_token), do: {403, "invalid_token"}
   defp status_for(:token_device_mismatch), do: {403, "token_device_mismatch"}
