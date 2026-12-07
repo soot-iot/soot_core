@@ -34,8 +34,29 @@ defmodule SootCore.Plug.Enroll do
         "certificate_pem": "-----BEGIN CERTIFICATE-----...",
         "chain_pem":       "<leaf>\\n<intermediate>",
         "device_id":       "<uuid>",
+        "tenant_id":       "<uuid>",
+        "serial":          "<device serial>",
+        "identity_uri":    "urn:soot:tenant:<tenant uuid>:device:<device uuid>",
         "state":           "operational"
       }
+
+  `certificate_pem` is the operational certificate, `chain_pem` the same
+  certificate followed by the tenant's issuing CA certificate. `device_id`
+  and `tenant_id` are what the device needs to fill the backend's topic
+  patterns (`tenants/:tenant_id/devices/:device_id/...`).
+
+  ## Identity in the operational certificate
+
+  The certificate gets a URI subject alternative name,
+  `urn:soot:tenant:<tenant_id>:device:<device_id>` (`identity_uri/2`,
+  `parse_identity_uri/1`); the response repeats it as `identity_uri`.
+  Any SAN the CSR asks for is ignored. The certificate's subject is
+  taken from the CSR as the device sent it: `ash_pki`'s `issue` action
+  has no way to set it, so the subject (and its CN) is chosen by the
+  device and says nothing about who the device is. Nothing in `soot_core`
+  reads it: `SootCore.Plug.MTLS.Resolver` identifies a device by the
+  certificate row, not by parsing names. See the README section "MQTT
+  identity" for what that means for a broker.
 
   The device row's bootstrap_certificate_id must match the cert presented at
   the TLS layer; that link binds the token to the calling device.
@@ -119,6 +140,9 @@ defmodule SootCore.Plug.Enroll do
         certificate_pem: leaf.certificate_pem,
         chain_pem: chain,
         device_id: device.id,
+        tenant_id: device.tenant_id,
+        serial: device.serial,
+        identity_uri: identity_uri(device.tenant_id, device.id),
         state: Atom.to_string(device.state)
       })
     else
@@ -129,6 +153,39 @@ defmodule SootCore.Plug.Enroll do
   def call(conn, _opts) do
     error_response(conn, :method_not_allowed)
   end
+
+  @identity_prefix "urn:soot:tenant:"
+
+  @doc """
+  The URI subject alternative name an operational certificate carries:
+  `urn:soot:tenant:<tenant_id>:device:<device_id>`.
+  """
+  @spec identity_uri(String.t(), String.t()) :: String.t()
+  def identity_uri(tenant_id, device_id) when is_binary(tenant_id) and is_binary(device_id),
+    do: @identity_prefix <> tenant_id <> ":device:" <> device_id
+
+  @doc """
+  The inverse of `identity_uri/2`.
+
+      iex> SootCore.Plug.Enroll.parse_identity_uri("urn:soot:tenant:t1:device:d1")
+      {:ok, %{tenant_id: "t1", device_id: "d1"}}
+
+      iex> SootCore.Plug.Enroll.parse_identity_uri("urn:other")
+      :error
+  """
+  @spec parse_identity_uri(String.t()) ::
+          {:ok, %{tenant_id: String.t(), device_id: String.t()}} | :error
+  def parse_identity_uri(@identity_prefix <> rest) do
+    case String.split(rest, ":device:") do
+      [tenant_id, device_id] when tenant_id != "" and device_id != "" ->
+        {:ok, %{tenant_id: tenant_id, device_id: device_id}}
+
+      _ ->
+        :error
+    end
+  end
+
+  def parse_identity_uri(_), do: :error
 
   defp fetch_actor(%Plug.Conn{assigns: %{ash_pki_actor: %Actor{} = actor}}), do: {:ok, actor}
   defp fetch_actor(_), do: {:error, :missing_mtls_actor}
@@ -229,7 +286,9 @@ defmodule SootCore.Plug.Enroll do
              SootCore.enrollment_token().consume(et, actor: enroller())
            end),
          {:ok, {leaf, chain}} <-
-           step(:issue, [release: claimed], fn -> issue_operational_cert(tenant, csr_pem) end),
+           step(:issue, [release: claimed], fn ->
+             issue_operational_cert(tenant, device, csr_pem)
+           end),
          {:ok, device} <-
            step(:transition, [revoke: leaf, release: claimed], fn ->
              SootCore.device().enroll(device, leaf.id, actor: enroller())
@@ -345,9 +404,14 @@ defmodule SootCore.Plug.Enroll do
     )
   end
 
-  defp issue_operational_cert(tenant, csr_pem) do
+  defp issue_operational_cert(tenant, device, csr_pem) do
     ca_id = tenant.issuing_ca_id
-    attrs = %{template: :client, validity_days: 90}
+
+    attrs = %{
+      template: :client,
+      validity_days: 90,
+      subject_alt_names: [{:uri, identity_uri(device.tenant_id, device.id)}]
+    }
 
     with {:ok, ca} <- Ash.get(AshPki.certificate_authority(), ca_id, actor: issuer()),
          {:ok, leaf} <- AshPki.certificate().issue(ca_id, csr_pem, attrs, actor: issuer()) do

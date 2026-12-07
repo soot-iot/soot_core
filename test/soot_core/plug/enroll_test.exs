@@ -70,6 +70,74 @@ defmodule SootCore.Plug.EnrollTest do
     refute is_nil(et.used_at)
   end
 
+  test "the response identifies the device: id, tenant, serial, identity URI", ctx do
+    {_priv, csr_pem} = issue_csr_pem()
+
+    conn =
+      run_enroll(ctx.bootstrap_certificate, %{
+        "token" => ctx.plaintext_token,
+        "csr_pem" => csr_pem
+      })
+
+    assert conn.status == 200
+    body = Jason.decode!(conn.resp_body)
+
+    assert body["device_id"] == ctx.device.id
+    assert body["tenant_id"] == ctx.tenant.id
+    assert body["serial"] == ctx.device.serial
+
+    assert body["identity_uri"] ==
+             "urn:soot:tenant:#{ctx.tenant.id}:device:#{ctx.device.id}"
+
+    assert SootCore.Plug.Enroll.parse_identity_uri(body["identity_uri"]) ==
+             {:ok, %{tenant_id: ctx.tenant.id, device_id: ctx.device.id}}
+
+    assert String.starts_with?(body["chain_pem"], body["certificate_pem"])
+  end
+
+  test "the operational certificate carries the identity URI as its only SAN, whatever the CSR asks for",
+       ctx do
+    forged = SootCore.Plug.Enroll.identity_uri(Ash.UUID.generate(), Ash.UUID.generate())
+    priv = X509.PrivateKey.new_ec(:secp256r1)
+
+    csr =
+      X509.CSR.new(priv, "/CN=device-operational",
+        extension_request: [
+          X509.Certificate.Extension.subject_alt_name([
+            {:uniformResourceIdentifier, to_charlist(forged)}
+          ])
+        ]
+      )
+
+    conn =
+      run_enroll(ctx.bootstrap_certificate, %{
+        "token" => ctx.plaintext_token,
+        "csr_pem" => X509.CSR.to_pem(csr)
+      })
+
+    assert conn.status == 200
+    body = Jason.decode!(conn.resp_body)
+    {:ok, leaf} = X509.Certificate.from_pem(body["certificate_pem"])
+
+    assert AshPki.PKI.subject_alt_names(leaf) == [
+             {:uniformResourceIdentifier, to_charlist(body["identity_uri"])}
+           ]
+
+    # The resolver still finds the device from the certificate row.
+    {:ok, device} = Ash.get(SootCore.Device, ctx.device.id, authorize?: false)
+
+    {:ok, cert} =
+      Ash.get(AshPki.Certificate, device.operational_certificate_id, authorize?: false)
+
+    assert cert.certificate_pem == body["certificate_pem"]
+  end
+
+  test "parse_identity_uri/1 refuses anything else" do
+    assert SootCore.Plug.Enroll.parse_identity_uri("urn:soot:tenant::device:x") == :error
+    assert SootCore.Plug.Enroll.parse_identity_uri("urn:soot:tenant:a") == :error
+    assert SootCore.Plug.Enroll.parse_identity_uri("https://example.com") == :error
+  end
+
   test "token replay is rejected", ctx do
     {_priv, csr_pem} = issue_csr_pem()
 
