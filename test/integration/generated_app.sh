@@ -50,8 +50,7 @@ defmodule FleetHost.MixProject do
     [
       {:soot_core, path: "$repo"},
       {:ash_postgres, "~> 2.6"},
-      {:igniter, "~> 0.9"},
-      {:simple_sat, "~> 0.1"}
+      {:igniter, "~> 0.9"}
     ]
   end
 end

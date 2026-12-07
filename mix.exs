@@ -79,6 +79,9 @@ defmodule SootCore.MixProject do
       {:jason, "~> 1.4"},
       {:nimble_csv, "~> 1.3"},
       {:x509, "~> 0.9"},
+      # The resources have policies, and Ash needs a SAT solver to
+      # evaluate them but depends on none itself. ash_pki requires it too.
+      {:simple_sat, "~> 0.1"},
       {:igniter, "~> 0.9", optional: true},
 
       # Dev / test
@@ -87,7 +90,6 @@ defmodule SootCore.MixProject do
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.40", only: [:dev], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
-      {:simple_sat, "~> 0.1", only: [:dev, :test]},
       {:sobelow, "~> 0.19", only: [:dev, :test], runtime: false},
       {:usage_rules, "~> 1.3", only: [:dev], runtime: false}
     ]
