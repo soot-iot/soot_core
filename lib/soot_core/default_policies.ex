@@ -34,7 +34,7 @@ defmodule SootCore.DefaultPolicies do
   | Actor | Access |
   | --- | --- |
   | Admin (`role: :admin` plus a `tenant_id`) | Every action, on rows of its own tenant only. |
-  | `SootCore.Actors.System` | Every action on the resources that list its `:part` (see each fragment). |
+  | `SootCore.Actors.System` | Every action on the resources that list its `:part` (see each fragment). Two parts also have read-only access: `:mtls_resolver` to `Tenant`, `:device_shadow_writer` to `Device`. |
   | Device in state `:operational` | Read its own `Device` row, its own `Tenant` row and its own `DeviceShadow`. Nothing else, and no writes. |
   | Device in any other state | Nothing. |
 

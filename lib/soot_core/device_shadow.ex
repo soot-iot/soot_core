@@ -10,7 +10,9 @@ defmodule SootCore.DeviceShadow do
   durable backing store.
 
   `update_desired` and `update_reported` replace the whole map and bump
-  `version`; there is no per-key or nested merge.
+  `version`; there is no per-key or nested merge. `SootCore.Shadows`
+  addresses shadows by tenant and device id, and
+  `SootCore.DeviceShadow.Notifier` reports changes of `desired`.
 
   The schema is provided by the `SootCore.Resource.DeviceShadow` extension.
   This default uses `Ash.DataLayer.Ets`; production deployments override

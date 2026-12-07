@@ -29,9 +29,21 @@ defmodule SootCore.Resource.DeviceShadow.Transformers.Inject do
     with {:ok, dsl_state} <- add_attributes(dsl_state),
          {:ok, dsl_state} <- add_identities(dsl_state, domain),
          {:ok, dsl_state} <- add_relationships(dsl_state, device_module),
-         {:ok, dsl_state} <- add_actions(dsl_state) do
-      add_code_interface(dsl_state)
+         {:ok, dsl_state} <- add_actions(dsl_state),
+         {:ok, dsl_state} <- add_code_interface(dsl_state) do
+      {:ok, add_notifier(dsl_state)}
     end
+  end
+
+  # What `use Ash.Resource, simple_notifiers: [...]` does.
+  defp add_notifier(dsl_state) do
+    notifiers = Transformer.get_persisted(dsl_state, :simple_notifiers, [])
+
+    Transformer.persist(
+      dsl_state,
+      :simple_notifiers,
+      Enum.uniq(notifiers ++ [SootCore.DeviceShadow.Notifier])
+    )
   end
 
   defp domain_from_dsl(dsl_state) do

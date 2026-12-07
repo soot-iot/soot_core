@@ -7,6 +7,14 @@ the project adheres to semantic versioning.
 ## [Unreleased]
 
 ### Changed
+- `SootCore.Plug.MTLS.Resolver` does not resolve the devices of a tenant
+  that is `:suspended` or `:archived` (403, reason
+  `{:tenant_not_active, status}`), and loads `:tenant` on the assigned
+  device.
+- The installer's `:device_mtls` pipeline also runs
+  `SootCore.Plug.MTLS.Resolver, require_device: :assign_only`.
+- Default policies: `:mtls_resolver` may read tenants and
+  `:device_shadow_writer` may read devices.
 - `SootCore.Plug.Enroll` is atomic and single-use. It claims the token
   first, then issues the certificate, then transitions the device, as
   one unit: a transaction when the token, device and certificate
@@ -60,6 +68,10 @@ the project adheres to semantic versioning.
   :codepoints` in the host application when it is unset.
 
 ### Fixed
+- An admin creating a `DeviceShadow` raised on data layers without
+  transactions (the tenant check was a filter on the `device`
+  relationship, which cannot be applied to a row that does not exist
+  yet). Creation is now checked against the device row.
 - `mix soot_core.install` generated resources that named
   `SootCore.Domain` without being listed in it, so `mix ash.codegen`
   never saw them and an installed application got no tables. It now
@@ -102,6 +114,18 @@ the project adheres to semantic versioning.
   starts an application callback module.
 
 ### Added
+- `SootCore.Plug.Enroll` responds with `tenant_id`, `serial` and
+  `identity_uri` next to `device_id`, and the operational certificate
+  carries the URI SAN `urn:soot:tenant:<tenant_id>:device:<device_id>`
+  (`identity_uri/2`, `parse_identity_uri/1`). The README section "MQTT
+  identity" says what a broker can and cannot take from the certificate.
+- `SootCore.Shadows`: `fetch/2`, `put_reported/3` (as the
+  `:device_shadow_writer` system actor, for an operational device of the
+  named tenant) and `put_desired/3` (as the given actor).
+- `SootCore.DeviceShadow.Notifier`, attached by the `DeviceShadow`
+  extension: calls `config :soot_core, shadow_desired_subscribers:
+  [{mod, fun, args}]` when a shadow's `desired` changes.
+- `SootCore.Policies.ShadowOfOwnTenantDevice`.
 - `test/integration/generated_app.sh`: runs the installer in a generated
   application, creates the tables and checks enrollment (single,
   concurrent, failing mid-way), the device actor policies, retire and

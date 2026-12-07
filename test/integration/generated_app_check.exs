@@ -200,6 +200,7 @@ check.(
     certificates.() == before + 1
 )
 
+body_d1 = body
 operational_pem = body["certificate_pem"]
 
 {status, body} = enroll.(enroll_request.(d1, plaintext))
@@ -313,6 +314,163 @@ check.(
   match?({:error, _}, device.unquarantine(quarantined, actor: SootCore.Actors.admin(globex.id)))
 )
 
+# -- what the enroll response and the certificate say -------------------------
+{:ok, enrolled_leaf} = X509.Certificate.from_pem(body_d1["certificate_pem"])
+identity_uri = "urn:soot:tenant:#{acme.id}:device:#{d1.device.id}"
+
+check.(
+  "the enroll response names device, tenant and serial, and the chain starts with the leaf",
+  body_d1["device_id"] == d1.device.id and body_d1["tenant_id"] == acme.id and
+    body_d1["serial"] == d1.device.serial and body_d1["identity_uri"] == identity_uri and
+    String.starts_with?(body_d1["chain_pem"], body_d1["certificate_pem"])
+)
+
+check.(
+  "the operational certificate carries the identity URI as its SAN",
+  AshPki.PKI.subject_alt_names(enrolled_leaf) ==
+    [{:uniformResourceIdentifier, to_charlist(identity_uri)}]
+)
+
+# -- the :device_mtls pipeline as the installer writes it ---------------------
+# AshPki.Plug.MTLS, then the resolver in :assign_only mode.
+assign_only = SootCore.Plug.MTLS.Resolver.init(require_device: :assign_only)
+
+pipeline = fn pem ->
+  SootCore.Plug.MTLS.Resolver.call(authenticated.(:get, pem, nil), assign_only)
+end
+
+conn = pipeline.(operational_pem)
+
+check.(
+  "pipeline: an operational device is assigned as :actor and :soot_core_device",
+  not conn.halted and conn.assigns.soot_core_device.id == d1.device.id and
+    conn.assigns.soot_core_device.tenant_id == acme.id and
+    conn.assigns.soot_core_device.state == :operational and
+    conn.assigns.actor == conn.assigns.soot_core_device
+)
+
+conn = pipeline.(d5.bootstrap_cert.certificate_pem)
+
+check.(
+  "pipeline: a device still to enroll passes through, assigned as :bootstrapped",
+  not conn.halted and conn.assigns.soot_core_device.state == :bootstrapped and
+    match?(%AshPki.Plug.MTLS.Actor{}, conn.assigns.ash_pki_actor)
+)
+
+conn = pipeline.(d1.bootstrap_cert.certificate_pem)
+
+check.(
+  "pipeline: a certificate that is no device's passes through unassigned",
+  not conn.halted and not Map.has_key?(conn.assigns, :soot_core_device) and
+    not Map.has_key?(conn.assigns, :actor)
+)
+
+# -- tenant suspension ----------------------------------------------------------
+suspended = tenant.suspend!(acme, actor: SootCore.Actors.admin(acme.id))
+conn = pipeline.(operational_pem)
+strict = SootCore.Plug.MTLS.Resolver.call(authenticated.(:get, operational_pem, nil), [])
+
+check.(
+  "a suspended tenant's devices do not resolve (unassigned, or 403 in the default mode)",
+  not conn.halted and not Map.has_key?(conn.assigns, :soot_core_device) and
+    strict.halted and strict.status == 403 and strict.resp_body =~ "tenant_not_active"
+)
+
+{_id, plaintext} = mint.(d7.device)
+{status, body} = enroll.(enroll_request.(d7, plaintext))
+check.("... and cannot enroll", {status, body["error"]} == {403, "tenant_inactive"})
+
+tenant.reactivate!(suspended, actor: SootCore.Actors.admin(acme.id))
+
+check.(
+  "reactivating the tenant brings them back",
+  pipeline.(operational_pem).assigns.soot_core_device.id == d1.device.id
+)
+
+# -- shadows by tenant and device id ---------------------------------------------
+defmodule ShadowProbe do
+  def desired_changed(event, pid), do: send(pid, {:desired_changed, event})
+end
+
+Application.put_env(:soot_core, :shadow_desired_subscribers, [
+  {ShadowProbe, :desired_changed, [self()]}
+])
+
+{_id, plaintext} = mint.(d6.device)
+{200, _} = enroll.(enroll_request.(d6, plaintext))
+Ash.destroy!(shadow.for_device!(d6.device.id, actor: seed), actor: seed)
+acme_admin = SootCore.Actors.admin(acme.id)
+empty = %{desired: %{}, reported: %{}, version: 0}
+
+check.(
+  "Shadows.fetch: empty documents for an operational device without a shadow row",
+  SootCore.Shadows.fetch(acme.id, d6.device.id) == {:ok, empty}
+)
+
+reports =
+  1..8
+  |> Task.async_stream(&SootCore.Shadows.put_reported(acme.id, d6.device.id, %{"n" => &1}))
+  |> Enum.map(fn {:ok, result} -> result end)
+
+check.(
+  "Shadows.put_reported: 8 first reports at once all succeed and leave one row",
+  Enum.all?(reports, &match?({:ok, _}, &1)) and
+    match?({:ok, [_]}, Ash.read(shadow, actor: reload.(d6.device)))
+)
+
+check.(
+  "Shadows refuses a device named under the wrong tenant, and one that is not operational",
+  SootCore.Shadows.put_reported(globex.id, d6.device.id, %{}) == {:error, :unknown_device} and
+    SootCore.Shadows.fetch(acme.id, d5.device.id) ==
+      {:error, {:device_not_operational, :bootstrapped}}
+)
+
+check.(
+  "Shadows.put_desired: an admin of another tenant is refused and nobody is notified",
+  SootCore.Shadows.put_desired(d6.device.id, %{"led" => "on"},
+    actor: SootCore.Actors.admin(globex.id)
+  ) == {:error, :unknown_device} and
+    not receive do
+      {:desired_changed, _} -> true
+    after
+      0 -> false
+    end
+)
+
+{:ok, state} = SootCore.Shadows.put_desired(d6.device.id, %{"led" => "on"}, actor: acme_admin)
+
+event =
+  receive do
+    {:desired_changed, event} -> event
+  after
+    0 -> nil
+  end
+
+check.(
+  "Shadows.put_desired: the tenant's admin sets it and the subscriber is told, with the tenant",
+  state.desired == %{"led" => "on"} and
+    match?(
+      %{tenant_id: t, device_id: d, desired: %{"led" => "on"}, reported: %{"n" => _}}
+      when t == acme.id and d == d6.device.id,
+      event
+    )
+)
+
+# An admin may also create a shadow row directly (checked after the insert,
+# inside the transaction, on Postgres).
+Ash.destroy!(shadow.for_device!(d6.device.id, actor: seed), actor: seed)
+
+check.(
+  "an admin creates a shadow for a device of its tenant, not for another tenant's",
+  match?({:ok, _}, shadow.create(d6.device.id, actor: acme_admin)) and
+    match?(
+      {:error, %Ash.Error.Forbidden{}},
+      shadow.create(d8.device.id, actor: SootCore.Actors.admin(globex.id))
+    )
+)
+
+Application.delete_env(:soot_core, :shadow_desired_subscribers)
+
 # -- retire -------------------------------------------------------------------
 retired = device.retire!(reload.(d1.device), actor: SootCore.Actors.admin(acme.id))
 
@@ -330,5 +488,3 @@ check.(
   "... after which the operational certificate is refused at mTLS",
   authenticated.(:get, operational_pem, nil).halted
 )
-
-_ = {d6, d7, d8}

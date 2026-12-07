@@ -135,10 +135,99 @@ replace them, drop the fragment and write the whole block yourself.
   minted for another device yields `403 token_device_mismatch`; a device
   that is not in `:bootstrapped` state yields `409`; a malformed CSR
   yields `400 invalid_csr`. The moduledoc lists every response.
+  The 200 body is `certificate_pem`, `chain_pem` (leaf, then the issuing
+  CA), `device_id`, `tenant_id`, `serial`, `identity_uri` and `state`.
 * `SootCore.Plug.MTLS.Resolver` — mounted after `AshPki.Plug.MTLS`.
   Resolves the verified certificate to its `Device` row and assigns it as
-  `conn.assigns.actor`. A device is found by its operational certificate,
-  or by its bootstrap certificate while it is still `:bootstrapped`.
+  `conn.assigns.actor` and `conn.assigns.soot_core_device`. A device is
+  found by its operational certificate, or by its bootstrap certificate
+  while it is still `:bootstrapped`. The devices of a tenant that is not
+  `:active` (`Tenant.suspend`, `Tenant.archive`) do not resolve, so
+  suspending a tenant cuts all of its devices off until `reactivate`.
+  When nothing resolves the plug answers 403, or with
+  `require_device: :assign_only` passes the connection on unassigned;
+  the installer's `:device_mtls` pipeline uses the latter because
+  `/enroll` shares it.
+
+## MQTT identity
+
+The backend's topic patterns (`ash_mqtt`) look like
+`tenants/:tenant_id/devices/:device_id/...`, and its generated broker
+ACLs fill `:tenant_id` with the client's MQTT username and `:device_id`
+with its MQTT client id. A device therefore connects with
+
+| MQTT field | Value | Where the device gets it |
+| --- | --- | --- |
+| username | the tenant's id (UUID, lower case) | `tenant_id` in the enroll response |
+| client id | the device's id (UUID, lower case) | `device_id` in the enroll response |
+
+and presents its operational certificate. What that certificate says
+about the device:
+
+* a URI subject alternative name
+  `urn:soot:tenant:<tenant_id>:device:<device_id>`, set by the backend
+  (`SootCore.Plug.Enroll.identity_uri/2`, `parse_identity_uri/1`); SANs
+  requested in the CSR are not copied;
+* the subject, and so the CN, exactly as the device wrote it in its CSR.
+  `ash_pki`'s `issue` action cannot set a subject, so the backend does
+  not control it and it must not be trusted as an identity.
+
+The ACLs are only as good as the broker's guarantee that a client
+cannot pick someone else's username or client id. The brokers'
+built-in certificate options do not give that guarantee with these
+certificates: EMQX's `peer_cert_as_username` and `peer_cert_as_clientid`
+take the CN, the DN or the whole certificate (`cn`, `dn`, `crt`, `pem`,
+`md5`) and Mosquitto's `use_identity_as_username` /
+`use_subject_as_username` take the CN or the DN and only ever set the
+username. None reads a SAN, and one CN cannot supply two different
+values. Do not enable them for devices. Require a client certificate
+from the tenant CAs on the listener, and bind the two fields in an
+authentication step that sees the certificate, the username and the
+client id (an HTTP or plugin authenticator on the broker) and accepts
+the connection only if the pair equals the one in the certificate's
+identity URI, or the one of the device row the certificate resolves to.
+`soot_core` does not ship that authenticator.
+
+Inside the backend, the HTTP side never parses names: the resolver maps
+the certificate row to the device row.
+
+## Device shadows
+
+`DeviceShadow` holds two documents per device: `desired` (written by
+the backend) and `reported` (written by the device), replaced as a
+whole, with a `version` that counts the writes. `SootCore.Shadows`
+addresses them by tenant id and device id, which is what a broker
+bridge has in hand, and goes through the resource policies:
+
+```elixir
+# The device's side, as SootCore.Actors.system(:device_shadow_writer).
+# The device must exist in that tenant and be :operational.
+{:ok, %{desired: _, reported: _, version: _}} = SootCore.Shadows.fetch(tenant_id, device_id)
+{:ok, state} = SootCore.Shadows.put_reported(tenant_id, device_id, %{"led" => "on"})
+
+# The backend's side, as the acting admin of the device's tenant.
+{:ok, state} = SootCore.Shadows.put_desired(device_id, %{"led" => "off"}, actor: admin)
+```
+
+`{:error, :unknown_device}` and `{:error, {:device_not_operational, state}}`
+are the refusals. The row is created on first use. The two device-side
+functions have the shape of `ash_mqtt`'s `AshMqtt.Shadow.Store`
+callbacks (`soot_core` does not depend on `ash_mqtt`; the moduledoc
+shows the adapter).
+
+To learn that `desired` changed, by `put_desired/3` or by the
+`update_desired` action directly, list functions in the application
+environment:
+
+```elixir
+config :soot_core,
+  shadow_desired_subscribers: [{MyApp.ShadowBridge, :desired_changed, []}]
+```
+
+Each is called after the change (after the commit, inside a
+transaction) with
+`%{tenant_id:, device_id:, desired:, reported:, version:}`; see
+`SootCore.DeviceShadow.Notifier`.
 
 ## Actors and policies
 
@@ -152,7 +241,8 @@ actor is forbidden.
 * Library code acts as a `SootCore.Actors.System` actor whose `:part`
   names the subsystem (`:enroller`, `:batch_provisioner`,
   `:mtls_resolver`, `:device_shadow_writer`, `:seed`, ...). Each resource
-  lists the parts it admits. `SootCore.Actors.system/1` builds one.
+  lists the parts it admits; `:mtls_resolver` reads devices and tenants,
+  `:device_shadow_writer` reads devices and writes shadows. `SootCore.Actors.system/1` builds one.
 * A device actor is the `Device` row that `SootCore.Plug.MTLS.Resolver`
   assigns. While its state is `:operational` it may read its own
   `Device` row, its own `Tenant` row and its own `DeviceShadow`; it may
@@ -178,8 +268,11 @@ application up on Postgres:
 * sets `config :ash, default_string_length_count: :codepoints` if unset
   and imports `:soot_core` in `.formatter.exs`;
 * in a Phoenix router, creates a `:device_mtls` pipeline
-  (`AshPki.Plug.MTLS` on the application's `Certificate` resource) and
-  mounts `forward "/enroll", SootCore.Plug.Enroll` behind it.
+  (`AshPki.Plug.MTLS` on the application's `Certificate` resource, then
+  `SootCore.Plug.MTLS.Resolver, require_device: :assign_only`) and
+  mounts `forward "/enroll", SootCore.Plug.Enroll` behind it. Plugs
+  mounted in that scope find the device in
+  `conn.assigns.soot_core_device` when the caller is one.
 
 Then `mix ash.codegen install_soot_core && mix ash.setup` creates the
 tables. `test/integration/generated_app.sh` does all of this in a

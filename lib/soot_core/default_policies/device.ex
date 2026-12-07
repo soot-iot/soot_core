@@ -4,6 +4,8 @@ defmodule SootCore.DefaultPolicies.Device do
 
   * an admin: anything within its own tenant;
   * an operational device: read its own row;
+  * system part `:device_shadow_writer`: read (it checks that a device
+    reporting its shadow exists, belongs to the tenant and is operational);
   * system parts `:enroller`, `:batch_provisioner`, `:mtls_resolver`
     and `:seed`: anything.
 
@@ -21,6 +23,10 @@ defmodule SootCore.DefaultPolicies.Device do
 
     bypass [action_type(:read), SootCore.Policies.OperationalDevice] do
       authorize_if expr(id == ^actor(:id))
+    end
+
+    bypass [action_type(:read), actor_attribute_equals(:part, :device_shadow_writer)] do
+      authorize_if always()
     end
 
     policy always() do

@@ -32,9 +32,15 @@ defmodule SootCore.PoliciesTest do
       assert {:error, %Ash.Error.Forbidden{}} = Ash.get(SootCore.Tenant, tenant.id)
     end
 
-    test ":mtls_resolver is forbidden on Tenant", %{tenant: tenant} do
+    test ":mtls_resolver can read a Tenant (for its status) but not change it", %{tenant: tenant} do
+      resolver = Actors.system(:mtls_resolver)
+      assert {:ok, ^tenant} = Ash.get(SootCore.Tenant, tenant.id, actor: resolver)
+      assert {:error, %Ash.Error.Forbidden{}} = SootCore.Tenant.suspend(tenant, actor: resolver)
+    end
+
+    test ":device_shadow_writer is forbidden on Tenant", %{tenant: tenant} do
       assert {:error, %Ash.Error.Forbidden{}} =
-               Ash.get(SootCore.Tenant, tenant.id, actor: Actors.system(:mtls_resolver))
+               Ash.get(SootCore.Tenant, tenant.id, actor: Actors.system(:device_shadow_writer))
     end
 
     test ":seed can read", %{tenant: tenant} do
