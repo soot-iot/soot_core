@@ -195,6 +195,39 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       assert diff =~ "SootCore.Plug.Enroll"
     end
 
+    test "adds the broker's /broker/auth outside the :device_mtls scope" do
+      result =
+        project_with_router()
+        |> Igniter.compose_task("soot_core.install", [])
+        |> apply_igniter!()
+
+      router =
+        result.rewrite
+        |> Rewrite.source!("lib/test_web/router.ex")
+        |> Rewrite.Source.get(:content)
+
+      assert router =~
+               ~r|scope "/broker" do.*forward\(?\s?"/auth", SootCore.Plug.BrokerAuth\)?\s+end|s
+
+      assert router =~ "authorization: Bearer"
+
+      [_, broker_scope] = String.split(router, ~s|scope "/broker" do|)
+      refute broker_scope =~ "pipe_through"
+      refute broker_scope =~ "SootCore.Plug.Enroll"
+    end
+
+    test "reads the broker secret from the environment in production" do
+      project_with_router()
+      |> Igniter.compose_task("soot_core.install", [])
+      |> assert_creates("config/runtime.exs", """
+      import Config
+
+      if config_env() == :prod do
+        config :soot_core, broker_auth_secret: System.fetch_env!("SOOT_BROKER_AUTH_SECRET")
+      end
+      """)
+    end
+
     test "warns when no router exists" do
       igniter =
         test_project(files: %{})
@@ -220,6 +253,14 @@ defmodule Mix.Tasks.SootCore.InstallTest do
       |> apply_igniter!()
       |> Igniter.compose_task("soot_core.install", [])
       |> assert_unchanged("config/config.exs")
+    end
+
+    test "running twice is a no-op on config/runtime.exs" do
+      project_with_router()
+      |> Igniter.compose_task("soot_core.install", [])
+      |> apply_igniter!()
+      |> Igniter.compose_task("soot_core.install", [])
+      |> assert_unchanged("config/runtime.exs")
     end
 
     test "running twice is a no-op on the router" do

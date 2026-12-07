@@ -50,13 +50,14 @@ defmodule SootCore.Plug.Enroll do
   The certificate gets a URI subject alternative name,
   `urn:soot:tenant:<tenant_id>:device:<device_id>` (`identity_uri/2`,
   `parse_identity_uri/1`); the response repeats it as `identity_uri`.
-  Any SAN the CSR asks for is ignored. The certificate's subject is
-  taken from the CSR as the device sent it: `ash_pki`'s `issue` action
-  has no way to set it, so the subject (and its CN) is chosen by the
-  device and says nothing about who the device is. Nothing in `soot_core`
-  reads it: `SootCore.Plug.MTLS.Resolver` identifies a device by the
-  certificate row, not by parsing names. See the README section "MQTT
-  identity" for what that means for a broker.
+  Its subject is `/O=<tenant_id>/CN=<device_id>`
+  (`SootCore.BrokerAuth.subject/2`). Both are written by the backend:
+  the subject and any SAN the CSR asks for are ignored, only its public
+  key is used. The subject is what an MQTT broker reports to
+  `SootCore.Plug.BrokerAuth`, which binds the MQTT client id and
+  username to it; see the README section "MQTT identity". On the HTTP
+  side `SootCore.Plug.MTLS.Resolver` identifies a device by the
+  certificate row, not by parsing names.
 
   The device row's bootstrap_certificate_id must match the cert presented at
   the TLS layer; that link binds the token to the calling device.
@@ -189,6 +190,15 @@ defmodule SootCore.Plug.Enroll do
 
   defp fetch_actor(%Plug.Conn{assigns: %{ash_pki_actor: %Actor{} = actor}}), do: {:ok, actor}
   defp fetch_actor(_), do: {:error, :missing_mtls_actor}
+
+  # Behind a Phoenix endpoint `Plug.Parsers` has usually read a JSON body
+  # already; the parsed map is then in `conn.body_params`.
+  defp read_json_body(%Plug.Conn{body_params: %{"_json" => _}}),
+    do: {:error, :invalid_json_body}
+
+  defp read_json_body(%Plug.Conn{body_params: %{} = body})
+       when not is_struct(body) and map_size(body) > 0,
+       do: {:ok, body}
 
   defp read_json_body(conn) do
     with {:ok, raw, _conn} <- Plug.Conn.read_body(conn, length: @max_body_bytes),
@@ -410,6 +420,7 @@ defmodule SootCore.Plug.Enroll do
     attrs = %{
       template: :client,
       validity_days: 90,
+      subject: SootCore.BrokerAuth.subject(device.tenant_id, device.id),
       subject_alt_names: [{:uri, identity_uri(device.tenant_id, device.id)}]
     }
 

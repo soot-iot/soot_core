@@ -137,6 +137,12 @@ replace them, drop the fragment and write the whole block yourself.
   yields `400 invalid_csr`. The moduledoc lists every response.
   The 200 body is `certificate_pem`, `chain_pem` (leaf, then the issuing
   CA), `device_id`, `tenant_id`, `serial`, `identity_uri` and `state`.
+  The certificate's subject is `/O=<tenant_id>/CN=<device_id>`; the
+  CSR's subject is ignored.
+* `SootCore.Plug.BrokerAuth` — `POST /broker/auth`, called by the MQTT
+  broker (EMQX's HTTP authenticator) with a shared secret. Answers
+  whether a client may use the MQTT client id and username it claims,
+  given its certificate's subject. See "MQTT identity" below.
 * `SootCore.Plug.MTLS.Resolver` — mounted after `AshPki.Plug.MTLS`.
   Resolves the verified certificate to its `Device` row and assigns it as
   `conn.assigns.actor` and `conn.assigns.soot_core_device`. A device is
@@ -161,32 +167,133 @@ with its MQTT client id. A device therefore connects with
 | username | the tenant's id (UUID, lower case) | `tenant_id` in the enroll response |
 | client id | the device's id (UUID, lower case) | `device_id` in the enroll response |
 
-and presents its operational certificate. What that certificate says
-about the device:
+and presents its operational certificate. Username and client id are
+whatever the client types, so the ACLs isolate devices only if the
+broker refuses a client whose certificate does not belong to the ids it
+claims.
 
-* a URI subject alternative name
-  `urn:soot:tenant:<tenant_id>:device:<device_id>`, set by the backend
-  (`SootCore.Plug.Enroll.identity_uri/2`, `parse_identity_uri/1`); SANs
-  requested in the CSR are not copied;
-* the subject, and so the CN, exactly as the device wrote it in its CSR.
-  `ash_pki`'s `issue` action cannot set a subject, so the backend does
-  not control it and it must not be trusted as an identity.
+### What the certificate says
 
-The ACLs are only as good as the broker's guarantee that a client
-cannot pick someone else's username or client id. The brokers'
-built-in certificate options do not give that guarantee with these
-certificates: EMQX's `peer_cert_as_username` and `peer_cert_as_clientid`
-take the CN, the DN or the whole certificate (`cn`, `dn`, `crt`, `pem`,
-`md5`) and Mosquitto's `use_identity_as_username` /
-`use_subject_as_username` take the CN or the DN and only ever set the
-username. None reads a SAN, and one CN cannot supply two different
-values. Do not enable them for devices. Require a client certificate
-from the tenant CAs on the listener, and bind the two fields in an
-authentication step that sees the certificate, the username and the
-client id (an HTTP or plugin authenticator on the broker) and accepts
-the connection only if the pair equals the one in the certificate's
-identity URI, or the one of the device row the certificate resolves to.
-`soot_core` does not ship that authenticator.
+Enrollment writes both names of the operational certificate itself and
+takes nothing but the public key from the CSR:
+
+* subject `/O=<tenant_id>/CN=<device_id>`
+  (`SootCore.BrokerAuth.subject/2`, `parse_subject/1`);
+* one URI subject alternative name,
+  `urn:soot:tenant:<tenant_id>:device:<device_id>`
+  (`SootCore.Plug.Enroll.identity_uri/2`, `parse_identity_uri/1`).
+
+Bootstrap certificates come from elsewhere (a factory CA, an import) and
+keep their own names. The `bootstrap` action refuses a certificate whose
+subject is an `O` and a `CN` that are both UUIDs, so no bootstrap
+certificate reads as an operational one.
+
+### EMQX: bound by `SootCore.Plug.BrokerAuth`
+
+`SootCore.Plug.BrokerAuth` is an endpoint for EMQX's HTTP authenticator.
+EMQX verifies the client certificate on its TLS listener and then asks
+the backend, per connection:
+
+```
+POST /broker/auth
+authorization: Bearer <secret>
+content-type: application/json
+
+{"clientid": "${clientid}", "username": "${username}",
+ "cert_common_name": "${cert_common_name}", "cert_subject": "${cert_subject}",
+ "peerhost": "${peerhost}"}
+```
+
+| Answer (HTTP 200) | When |
+| --- | --- |
+| `{"result":"allow","is_superuser":false}` | the certificate subject is `O=<username>`, `CN=<clientid>`; that client id is a `Device` in state `:operational`, in that tenant; the tenant is `:active`; the device's operational certificate on file is active, unexpired and carries that subject |
+| `{"result":"deny"}` | a certificate was presented and any of the above fails (also for an unreadable body) |
+| `{"result":"ignore"}` | `cert_common_name` and `cert_subject` are both empty: no client certificate, so not a device; EMQX moves on to its next authenticator (backend users) |
+
+Other statuses: 401 without the right `authorization` header, 405 for
+anything but POST, 503 while no secret is configured.
+
+```elixir
+# router (mix soot_core.install writes this)
+scope "/broker" do
+  forward "/auth", SootCore.Plug.BrokerAuth
+end
+
+# config/runtime.exs
+config :soot_core, broker_auth_secret: System.fetch_env!("SOOT_BROKER_AUTH_SECRET")
+```
+
+The secret is a string of at least 32 bytes shared with the broker and
+compared in constant time. The endpoint decides nothing without it.
+`SootCore.Plug.BrokerAuth.secret!/0` raises when it is missing; call it
+from `Application.start/2` to refuse to boot. `ash_mqtt` generates the
+matching EMQX authenticator configuration.
+
+With this in place an enrolled device can connect only as itself: its
+own client id, its own tenant as username. Quarantining or retiring a
+device, or suspending its tenant, refuses its next connection.
+
+What still has to be true on the broker:
+
+* the device listener requires a client certificate and verifies it
+  against the fleet's CAs. `ignore` means "no certificate"; on a
+  listener that accepts clients without one, such a client reaches the
+  next authenticator;
+* `peer_cert_as_username` and `peer_cert_as_clientid` stay off, so the
+  ACLs see the ids that were checked;
+* no authenticator after this one lets devices in. EMQX treats a failed
+  or unreachable HTTP authenticator as `ignore`; with nothing after it
+  that accepts the client, the connection is refused;
+* the broker reaches `/broker/auth` over a path devices cannot use, or
+  over TLS.
+
+What it does not do:
+
+* It is asked at connect time. A session that is already open stays
+  open when a device is quarantined or a tenant suspended; kick the
+  client through the broker's API if it has to end now.
+* It sees names, not the certificate. An older operational certificate
+  of the same device passes until it expires, and a single revoked
+  certificate is only refused once the device row's current certificate
+  is the revoked one. Give the broker the CRL if single certificates
+  must be cut off.
+* Anyone who can issue certificates under the fleet's CAs by other means
+  (an admin with `mix ash_pki.gen.cert`) can mint any subject.
+
+### Mosquitto: not bound
+
+Mosquitto has no built-in step that sees the certificate together with
+the client id and the username. `use_identity_as_username` and
+`use_subject_as_username` replace the username with the certificate's CN
+or DN, which makes the username trustworthy but turns it into the device
+id (or the whole subject) rather than the tenant id, and nothing ties the
+client id to the certificate at all. So with Mosquitto and mTLS alone:
+
+* you can rely on: only holders of an unexpired certificate from the
+  fleet's CAs connect (plus revocation, if `crlfile` is kept current),
+  and traffic is encrypted;
+* you cannot rely on: any separation between devices or between
+  tenants. Every connected device can pick any username and client id,
+  and with them any other device's topics under the generated ACLs,
+  including taking over its client id and its session.
+
+Closing that gap takes a Mosquitto plugin that reads the client
+certificate at authentication and asks the backend. The decision is
+available as a function for exactly that:
+
+```elixir
+SootCore.BrokerAuth.decide(%{
+  "clientid" => client_id,
+  "username" => username,
+  "cert_common_name" => cn,
+  "cert_subject" => subject
+})
+#=> :allow | :ignore | {:deny, reason}
+```
+
+`soot_core` ships no such plugin. Until one is in place, treat a
+Mosquitto deployment as a single trust zone: every enrolled device can
+read and write what any other can.
 
 Inside the backend, the HTTP side never parses names: the resolver maps
 the certificate row to the device row.
@@ -272,7 +379,11 @@ application up on Postgres:
   `SootCore.Plug.MTLS.Resolver, require_device: :assign_only`) and
   mounts `forward "/enroll", SootCore.Plug.Enroll` behind it. Plugs
   mounted in that scope find the device in
-  `conn.assigns.soot_core_device` when the caller is one.
+  `conn.assigns.soot_core_device` when the caller is one;
+* adds `scope "/broker"` with `forward "/auth",
+  SootCore.Plug.BrokerAuth`, outside `:device_mtls`, and reads
+  `config :soot_core, broker_auth_secret:` from `SOOT_BROKER_AUTH_SECRET`
+  in `config/runtime.exs` for `:prod`.
 
 Then `mix ash.codegen install_soot_core && mix ash.setup` creates the
 tables. `test/integration/generated_app.sh` does all of this in a

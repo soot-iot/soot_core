@@ -6,6 +6,41 @@ the project adheres to semantic versioning.
 
 ## [Unreleased]
 
+### Security
+- MQTT identity is bound to the certificate. The broker ACLs isolate
+  devices by MQTT username (tenant id) and client id (device id), both
+  chosen by the client, and nothing tied them to the client
+  certificate, whose subject was whatever the device wrote in its CSR:
+  any enrolled device could connect as any other.
+  - `SootCore.Plug.Enroll` issues the operational certificate with
+    subject `/O=<tenant_id>/CN=<device_id>` and ignores the CSR's
+    subject (needs ash_pki's `issue` `:subject` argument). Devices
+    enrolled before this carry the old subject and are denied by the
+    broker endpoint until they enroll again.
+  - New `SootCore.Plug.BrokerAuth` (`POST /broker/auth`), an endpoint
+    for EMQX's HTTP authenticator, and `SootCore.BrokerAuth.decide/1`,
+    the decision as a function: allow only when the certificate's CN is
+    the client id, its O is the username, and they name an
+    `:operational` device of an `:active` tenant whose operational
+    certificate on file is active and carries that subject; `ignore`
+    when no certificate was presented. The endpoint requires
+    `authorization: Bearer <config :soot_core, :broker_auth_secret>`
+    (at least 32 bytes) and answers 503 without a configured secret.
+  - `Device.bootstrap` refuses a certificate whose subject has the
+    operational form.
+  - The installer mounts the endpoint under `scope "/broker"` and reads
+    the secret from `SOOT_BROKER_AUTH_SECRET` in `config/runtime.exs`
+    (`:prod`).
+  - README "MQTT identity" describes the binding for EMQX and states
+    that Mosquitto without a plugin does not enforce per-device
+    isolation.
+
+### Fixed
+- `SootCore.Plug.Enroll` behind an endpoint whose `Plug.Parsers` parses
+  JSON: the body had already been read, so the request was `400
+  invalid_body`. The plug now uses `conn.body_params` when the body was
+  parsed.
+
 ### Changed
 - `SootCore.Plug.MTLS.Resolver` does not resolve the devices of a tenant
   that is `:suspended` or `:archived` (403, reason

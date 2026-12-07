@@ -331,6 +331,85 @@ check.(
     [{:uniformResourceIdentifier, to_charlist(identity_uri)}]
 )
 
+check.(
+  "the operational certificate's subject is /O=<tenant id>/CN=<device id>, and so is the row's",
+  X509.RDNSequence.to_string(X509.Certificate.subject(enrolled_leaf)) ==
+    "/O=#{acme.id}/CN=#{d1.device.id}" and
+    Ash.get!(cert, reload.(d1.device).operational_certificate_id, actor: issuer).subject_dn ==
+      SootCore.BrokerAuth.subject(acme.id, d1.device.id)
+)
+
+# -- the broker authentication endpoint ---------------------------------------
+# What EMQX's HTTP authenticator sends for a client that presented `leaf`.
+broker_secret = Application.fetch_env!(:soot_core, :broker_auth_secret)
+
+broker_body = fn tenant_id, device_id ->
+  %{
+    "clientid" => device_id,
+    "username" => tenant_id,
+    "cert_common_name" => device_id,
+    "cert_subject" => "CN=#{device_id},O=#{tenant_id}",
+    "peerhost" => "203.0.113.9"
+  }
+end
+
+broker_auth = fn body, authorization ->
+  conn =
+    Plug.Test.conn(:post, "/broker/auth", Jason.encode!(body))
+    |> put_req_header("content-type", "application/json")
+    |> put_req_header("authorization", authorization)
+    |> SootCore.Plug.BrokerAuth.call(SootCore.Plug.BrokerAuth.init([]))
+
+  {conn.status, Jason.decode!(conn.resp_body)}
+end
+
+bearer = "Bearer " <> broker_secret
+d1_body = broker_body.(acme.id, d1.device.id)
+
+check.(
+  "broker auth: an operational device claiming its own ids is allowed",
+  broker_auth.(d1_body, bearer) == {200, %{"result" => "allow", "is_superuser" => false}}
+)
+
+check.(
+  "broker auth: its certificate with another device's client id is denied",
+  broker_auth.(%{d1_body | "clientid" => d3.device.id}, bearer) == {200, %{"result" => "deny"}}
+)
+
+check.(
+  "broker auth: its certificate with another tenant's username is denied",
+  broker_auth.(%{d1_body | "username" => globex.id}, bearer) == {200, %{"result" => "deny"}}
+)
+
+check.(
+  "broker auth: a quarantined device and a bootstrapped device are denied",
+  broker_auth.(broker_body.(acme.id, d2.device.id), bearer) == {200, %{"result" => "deny"}} and
+    broker_auth.(broker_body.(acme.id, d5.device.id), bearer) == {200, %{"result" => "deny"}}
+)
+
+check.(
+  "broker auth: no certificate fields is ignore (the broker's next authenticator decides)",
+  broker_auth.(%{"clientid" => "ingest-1", "username" => "backend"}, bearer) ==
+    {200, %{"result" => "ignore"}}
+)
+
+check.(
+  "broker auth: without the shared secret nothing is decided",
+  broker_auth.(d1_body, "Bearer wrong") == {401, %{"error" => "unauthorized"}}
+)
+
+check.(
+  "broker auth: a suspended tenant's device is denied, and allowed again after reactivate",
+  (
+    suspended = tenant.suspend!(Ash.get!(tenant, acme.id, actor: seed), actor: seed)
+    denied = broker_auth.(d1_body, bearer)
+    tenant.reactivate!(suspended, actor: seed)
+
+    denied == {200, %{"result" => "deny"}} and
+      broker_auth.(d1_body, bearer) == {200, %{"result" => "allow", "is_superuser" => false}}
+  )
+)
+
 # -- the :device_mtls pipeline as the installer writes it ---------------------
 # AshPki.Plug.MTLS, then the resolver in :assign_only mode.
 assign_only = SootCore.Plug.MTLS.Resolver.init(require_device: :assign_only)
@@ -487,4 +566,9 @@ check.(
 check.(
   "... after which the operational certificate is refused at mTLS",
   authenticated.(:get, operational_pem, nil).halted
+)
+
+check.(
+  "... and the broker is told to deny the device",
+  broker_auth.(d1_body, bearer) == {200, %{"result" => "deny"}}
 )

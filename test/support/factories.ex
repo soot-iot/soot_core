@@ -123,6 +123,26 @@ defmodule SootCore.Test.Factories do
     }
   end
 
+  @doc """
+  Enroll a device made by `bootstrapped_device!/2` through
+  `SootCore.Plug.Enroll`, with a CSR whose subject is `csr_subject`.
+  Returns `{device, operational_private_key, enroll_response_body}`.
+  """
+  def enroll!(bootstrapped, csr_subject \\ "/CN=whatever-the-device-wrote") do
+    key = X509.PrivateKey.new_ec(:secp256r1)
+    csr_pem = key |> X509.CSR.new(csr_subject) |> X509.CSR.to_pem()
+    body = %{"token" => bootstrapped.plaintext_token, "csr_pem" => csr_pem}
+
+    conn =
+      Plug.Test.conn(:post, "/enroll", Jason.encode!(body))
+      |> SootCore.Test.MTLS.authenticate(bootstrapped.bootstrap_certificate.certificate_pem)
+      |> SootCore.Plug.Enroll.call([])
+
+    200 = conn.status
+    {:ok, device} = Ash.get(SootCore.device(), bootstrapped.device.id, authorize?: false)
+    {device, key, Jason.decode!(conn.resp_body)}
+  end
+
   def mint_token(tenant_id, device_id, valid_for_seconds \\ 600) do
     valid_until = DateTime.utc_now() |> DateTime.add(valid_for_seconds, :second)
 

@@ -9,7 +9,8 @@
 # checkout, runs the installer, generates and runs the migrations, and then
 # runs test/integration/generated_app_check.exs inside the app: enrollment
 # (single, concurrent, failing mid-way) in real transactions, the device
-# actor policies as SQL filters, retire, CSV import. The database named in
+# actor policies as SQL filters, the broker authentication endpoint,
+# retire, CSV import. The database named in
 # DATABASE_URL is created by the script and dropped again at the end.
 set -euo pipefail
 
@@ -72,7 +73,15 @@ cat >> config/dev.exs <<'CONFIG'
 
 config :fleet_host, FleetHost.Repo, url: System.fetch_env!("DATABASE_URL"), pool_size: 30
 config :logger, level: :warning
+
+# The secret the MQTT broker presents to SootCore.Plug.BrokerAuth. The
+# installer only wires it for :prod (from the environment).
+config :soot_core, broker_auth_secret: "generated-app-broker-secret-0123456789abcdef"
 CONFIG
+
+step "config/runtime.exs reads the broker secret from the environment in :prod"
+grep -q 'config :soot_core, broker_auth_secret: System.fetch_env!("SOOT_BROKER_AUTH_SECRET")' \
+  config/runtime.exs || { echo "runtime.exs does not configure broker_auth_secret"; exit 1; }
 
 step "mix format --check-formatted (the generated code follows the exported formatter rules)"
 mix format --check-formatted

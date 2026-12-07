@@ -150,6 +150,9 @@ defmodule SootCore.Resource.Device.Transformers.Inject do
              require_atomic?: false,
              changes: [
                Builder.build_action_change(
+                 SootCore.Resource.Device.Changes.RefuseOperationalSubject
+               ),
+               Builder.build_action_change(
                  {AshStateMachine.BuiltinChanges.TransitionState, target: :bootstrapped}
                )
              ]

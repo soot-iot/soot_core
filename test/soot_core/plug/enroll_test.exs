@@ -132,6 +132,68 @@ defmodule SootCore.Plug.EnrollTest do
     assert cert.certificate_pem == body["certificate_pem"]
   end
 
+  test "the operational certificate's subject is /O=<tenant>/CN=<device>, whatever the CSR asks for",
+       ctx do
+    other = Factories.bootstrapped_device!(ctx, "ACME-EU-WIDGET-0001-000002")
+    priv = X509.PrivateKey.new_ec(:secp256r1)
+    # A device asking for another device's name.
+    csr = X509.CSR.new(priv, "/O=#{Ash.UUID.generate()}/CN=#{other.device.id}")
+
+    conn =
+      run_enroll(ctx.bootstrap_certificate, %{
+        "token" => ctx.plaintext_token,
+        "csr_pem" => X509.CSR.to_pem(csr)
+      })
+
+    assert conn.status == 200
+    body = Jason.decode!(conn.resp_body)
+    {:ok, leaf} = X509.Certificate.from_pem(body["certificate_pem"])
+    subject = X509.Certificate.subject(leaf)
+
+    assert X509.RDNSequence.to_string(subject) == "/O=#{ctx.tenant.id}/CN=#{ctx.device.id}"
+    assert X509.RDNSequence.get_attr(subject, :commonName) == [ctx.device.id]
+    assert X509.RDNSequence.get_attr(subject, :organizationName) == [ctx.tenant.id]
+    assert ctx.device.id == String.downcase(ctx.device.id)
+    assert X509.Certificate.public_key(leaf) == X509.PublicKey.derive(priv)
+
+    {:ok, device} = Ash.get(SootCore.Device, ctx.device.id, authorize?: false)
+
+    {:ok, cert} =
+      Ash.get(AshPki.Certificate, device.operational_certificate_id, authorize?: false)
+
+    assert cert.subject_dn == SootCore.BrokerAuth.subject(ctx.tenant.id, ctx.device.id)
+
+    assert SootCore.BrokerAuth.parse_subject(cert.subject_dn) ==
+             {:ok, %{tenant_id: ctx.tenant.id, device_id: ctx.device.id}}
+  end
+
+  test "a body already parsed by Plug.Parsers (Phoenix endpoint) is accepted", ctx do
+    {_priv, csr_pem} = issue_csr_pem()
+    body = Jason.encode!(%{"token" => ctx.plaintext_token, "csr_pem" => csr_pem})
+
+    conn =
+      conn(:post, "/enroll", body)
+      |> put_req_header("content-type", "application/json")
+      |> Plug.Parsers.call(Plug.Parsers.init(parsers: [:json], json_decoder: Jason))
+      |> TestMTLS.authenticate(ctx.bootstrap_certificate.certificate_pem)
+      |> SootCore.Plug.Enroll.call([])
+
+    assert conn.status == 200
+    assert Jason.decode!(conn.resp_body)["state"] == "operational"
+  end
+
+  test "a parsed JSON body that is not an object is 400", ctx do
+    conn =
+      conn(:post, "/enroll", "[1]")
+      |> put_req_header("content-type", "application/json")
+      |> Plug.Parsers.call(Plug.Parsers.init(parsers: [:json], json_decoder: Jason))
+      |> TestMTLS.authenticate(ctx.bootstrap_certificate.certificate_pem)
+      |> SootCore.Plug.Enroll.call([])
+
+    assert conn.status == 400
+    assert Jason.decode!(conn.resp_body)["error"] == "invalid_body"
+  end
+
   test "parse_identity_uri/1 refuses anything else" do
     assert SootCore.Plug.Enroll.parse_identity_uri("urn:soot:tenant::device:x") == :error
     assert SootCore.Plug.Enroll.parse_identity_uri("urn:soot:tenant:a") == :error

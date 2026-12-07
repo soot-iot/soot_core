@@ -1,6 +1,58 @@
 defmodule SootCore.Resource.Device.Changes do
   @moduledoc false
 
+  defmodule RefuseOperationalSubject do
+    @moduledoc """
+    Refuses a bootstrap certificate whose subject has the shape of an
+    operational certificate's (`/O=<uuid>/CN=<uuid>`, see
+    `SootCore.BrokerAuth`). Used by `bootstrap`.
+
+    An MQTT broker identifies a device by the subject of its
+    certificate. Bootstrap certificates are made outside enrollment (a
+    factory CA, an import), so their names are not the backend's; one
+    that happened to read as tenant and device id would be taken for
+    that device's operational certificate.
+    """
+    use Ash.Resource.Change
+
+    @impl true
+    def change(changeset, _opts, _context) do
+      Ash.Changeset.before_action(changeset, fn changeset ->
+        case Ash.Changeset.get_attribute(changeset, :bootstrap_certificate_id) do
+          nil -> changeset
+          certificate_id -> check(changeset, certificate_id)
+        end
+      end)
+    end
+
+    defp check(changeset, certificate_id) do
+      case Ash.get(AshPki.certificate(), certificate_id,
+             actor: SootCore.Actors.system(:issuer),
+             not_found_error?: false
+           ) do
+        {:ok, %{subject_dn: subject}} ->
+          case SootCore.BrokerAuth.parse_subject(subject) do
+            {:ok, _} ->
+              Ash.Changeset.add_error(changeset,
+                field: :bootstrap_certificate_id,
+                message:
+                  "the certificate's subject has the form of an operational certificate " <>
+                    "(/O=<tenant id>/CN=<device id>) and cannot be a bootstrap certificate"
+              )
+
+            :error ->
+              changeset
+          end
+
+        {:ok, nil} ->
+          changeset
+
+        {:error, error} ->
+          Ash.Changeset.add_error(changeset, error)
+      end
+    end
+  end
+
   defmodule RevokeCertificates do
     @moduledoc """
     Revokes the device's bootstrap and operational certificates before

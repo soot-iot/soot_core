@@ -2,7 +2,7 @@ defmodule Mix.Tasks.SootCore.Install.Docs do
   @moduledoc false
 
   def short_doc do
-    "Installs soot_core: generates AshPostgres-backed resources and their domain, mounts /enroll behind :device_mtls"
+    "Installs soot_core: generates AshPostgres-backed resources and their domain, mounts /enroll behind :device_mtls and the broker's /broker/auth"
   end
 
   def example do
@@ -52,7 +52,16 @@ defmodule Mix.Tasks.SootCore.Install.Docs do
         which assigns the calling device for the plugs downstream)
         and mounts `forward "/enroll", SootCore.Plug.Enroll` behind it.
         Sibling installers (`soot_telemetry`, `soot_contracts`) add their
-        own forwards into the same scope.
+        own forwards into the same scope;
+      * in the same router, adds `scope "/broker"` with `forward "/auth",
+        SootCore.Plug.BrokerAuth`: the endpoint an MQTT broker (EMQX's
+        HTTP authenticator) asks whether a client may use the client id
+        and username it claims. It is outside `:device_mtls` because the
+        broker calls it, with a shared secret;
+      * reads that secret in `config/runtime.exs` for `:prod`:
+        `config :soot_core, broker_auth_secret:
+        System.fetch_env!("SOOT_BROKER_AUTH_SECRET")`. Until a secret of
+        at least 32 bytes is configured the endpoint answers 503.
 
     The generated files are yours to edit. Running the installer again
     leaves existing modules alone.
@@ -114,6 +123,7 @@ if Code.ensure_loaded?(Igniter) do
       |> register_domain()
       |> register_consumer_resources()
       |> mount_enroll_route()
+      |> configure_broker_auth_secret()
       |> note_next_steps()
     end
 
@@ -478,6 +488,7 @@ if Code.ensure_loaded?(Igniter) do
         igniter
         |> ensure_device_mtls_pipeline(router)
         |> maybe_add_enroll_forward(router)
+        |> maybe_add_broker_auth_scope(router)
       end
     end
 
@@ -522,16 +533,55 @@ if Code.ensure_loaded?(Igniter) do
       end
     end
 
-    defp enroll_route_present?(igniter, router) do
+    defp enroll_route_present?(igniter, router),
+      do: forward_present?(igniter, router, SootCore.Plug.Enroll)
+
+    # The broker's authentication endpoint gets a scope of its own: it is
+    # called by the MQTT broker with a shared secret, not by devices with
+    # a certificate, so it must stay out of `:device_mtls`.
+    defp maybe_add_broker_auth_scope(igniter, router) do
+      if forward_present?(igniter, router, SootCore.Plug.BrokerAuth) do
+        igniter
+      else
+        Igniter.Libs.Phoenix.add_scope(
+          igniter,
+          "/broker",
+          """
+          # Called by the MQTT broker (EMQX HTTP authenticator), not by devices:
+          # POST /broker/auth with `authorization: Bearer <secret>`, where the
+          # secret is `config :soot_core, :broker_auth_secret`.
+          forward "/auth", SootCore.Plug.BrokerAuth
+          """,
+          router: router,
+          placement: :after
+        )
+      end
+    end
+
+    defp forward_present?(igniter, router, plug) do
       {_, _source, zipper} = Igniter.Project.Module.find_module!(igniter, router)
 
       case Igniter.Code.Common.move_to(zipper, fn z ->
              Igniter.Code.Function.function_call?(z, :forward, 2) and
-               Igniter.Code.Function.argument_equals?(z, 1, SootCore.Plug.Enroll)
+               Igniter.Code.Function.argument_equals?(z, 1, plug)
            end) do
         {:ok, _} -> true
         :error -> false
       end
+    end
+
+    # `SootCore.Plug.BrokerAuth` refuses to serve without a secret. In
+    # production it comes from the environment, and a missing variable
+    # stops the boot.
+    defp configure_broker_auth_secret(igniter) do
+      Igniter.Project.Config.configure_runtime_env(
+        igniter,
+        :prod,
+        :soot_core,
+        [:broker_auth_secret],
+        {:code, Sourceror.parse_string!(~s|System.fetch_env!("SOOT_BROKER_AUTH_SECRET")|)},
+        updater: &{:ok, &1}
+      )
     end
 
     defp note_next_steps(igniter) do
@@ -555,6 +605,17 @@ if Code.ensure_loaded?(Igniter) do
       `:assign_only` mode, which puts the calling device in
       `conn.assigns.soot_core_device`. Sibling Soot installers add
       their own forwards into the same scope.
+
+      `scope "/broker"` forwards `/auth` to `SootCore.Plug.BrokerAuth`,
+      the endpoint an MQTT broker (EMQX's HTTP authenticator) calls to
+      bind a client's MQTT client id and username to its certificate.
+      It needs a shared secret of at least 32 bytes and answers 503
+      without one. `config/runtime.exs` reads it from
+      SOOT_BROKER_AUTH_SECRET in :prod; for development set
+      `config :soot_core, broker_auth_secret: "..."` in config/dev.exs
+      (`mix phx.gen.secret`). Give the broker the same value, and keep
+      the route off the device-facing listener if you can. See "MQTT
+      identity" in the soot_core README.
 
       Next steps:
 
