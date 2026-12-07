@@ -7,8 +7,6 @@ defmodule SootCore.Resource.EnrollmentToken.Transformers.Inject do
   alias SootCore.Resource.EnrollmentToken.Preparations
   alias Spark.Dsl.Transformer
 
-  import Ash.Expr, only: [expr: 1]
-
   @impl true
   def before?(Ash.Resource.Transformers.CachePrimaryKey), do: true
   def before?(_), do: false
@@ -96,16 +94,10 @@ defmodule SootCore.Resource.EnrollmentToken.Transformers.Inject do
                  "and the rest get a stale-record error.",
              accept: [],
              require_atomic?: false,
-             changes: [
-               Builder.build_action_change(
-                 {Ash.Resource.Change.Filter,
-                  filter: expr(is_nil(used_at) and valid_until > now())}
-               ),
-               Builder.build_action_change(
-                 {Ash.Resource.Change.SetAttribute,
-                  attribute: :used_at, value: &DateTime.utc_now/0}
-               )
-             ]
+             # The same change `AshPki.EnrollmentToken` uses: one definition
+             # of "claim once, unless expired", including the per-token lock
+             # that `Ash.DataLayer.Ets` needs.
+             changes: [Builder.build_action_change(AshPki.Changes.ConsumeEnrollmentToken)]
            ),
          {:ok, dsl_state} <-
            Builder.add_new_action(dsl_state, :update, :release,

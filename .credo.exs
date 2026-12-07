@@ -41,7 +41,7 @@
       # If you create your own checks, you must specify the source files for
       # them here, so they can be loaded by Credo before running the analysis.
       #
-      requires: ["priv/credo/checks/no_authorize_false.ex"],
+      requires: [],
       #
       # If you want to enforce a style guide and need a more traditional linting
       # experience, you can change `strict` to `true` below:
@@ -76,8 +76,9 @@
           {Credo.Check.Consistency.SpaceInParentheses, []},
           {Credo.Check.Consistency.TabsOrSpaces, []},
 
-          # Production code never bypasses Ash policies.
-          {SootCore.Credo.NoAuthorizeFalse, []},
+          # Production code never bypasses Ash policies. The check ships
+          # with ash_pki.
+          {AshPki.Credo.NoAuthorizeFalse, []},
 
           #
           ## Design Checks

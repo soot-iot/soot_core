@@ -18,8 +18,9 @@ the project adheres to semantic versioning.
 - `EnrollmentToken.consume` is a conditional write: it succeeds only
   while the stored row is unused and unexpired, and fails with
   `Ash.Error.Changes.StaleRecord` otherwise (it used to look only at the
-  struct it was handed, and did not check expiry). New action `release`
-  undoes a claim.
+  struct it was handed, and did not check expiry). It uses the same
+  change as `AshPki.EnrollmentToken` (`AshPki.Changes.ConsumeEnrollmentToken`).
+  New action `release` undoes a claim.
 - `Device.enroll` is a conditional write on `state == :bootstrapped`.
 - `SootCore.Plug.Enroll` responses: a malformed or badly signed CSR is
   `400 invalid_csr` (was `500 issuance_failed`); a failed token claim is
@@ -77,6 +78,9 @@ the project adheres to semantic versioning.
   and always returns the issuing CA in `chain_pem`.
 
 ### Removed
+- `priv/credo/checks/no_authorize_false.ex` (`SootCore.Credo.NoAuthorizeFalse`).
+  `.credo.exs` now uses `AshPki.Credo.NoAuthorizeFalse`, which ships
+  compiled with `ash_pki`.
 - `mix soot_core.install --example` / `-e`. The flag did nothing.
   `mix soot.install` may still pass `--example` through; it is ignored.
 - `SootCore.Application` and its empty supervisor. `soot_core` no longer

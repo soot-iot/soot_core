@@ -9,13 +9,13 @@ defmodule SootCore.EnrollmentToken do
   only the SHA-256 hash.
 
   `consume/1` claims the token. The condition (unused, unexpired) is part
-  of the write, so on a database it is one `UPDATE ... WHERE`, and of
-  several concurrent claims exactly one succeeds; the rest fail with
-  `Ash.Error.Changes.StaleRecord`. `Ash.DataLayer.Ets`, which this
-  default module uses, checks and writes in two steps, so there
-  concurrent callers have to be serialised by the caller;
-  `SootCore.Plug.Enroll` does that. `release/1` undoes a claim and exists
-  for that plug's failure handling.
+  of the write, so of several concurrent claims exactly one succeeds; the
+  rest fail with `Ash.Error.Changes.StaleRecord`. On a database that is
+  one `UPDATE ... WHERE`; on `Ash.DataLayer.Ets`, which checks and writes
+  in two steps, the action also takes a per-token lock. The
+  implementation is `ash_pki`'s, shared with `AshPki.EnrollmentToken`.
+  `release/1` undoes a claim and exists for `SootCore.Plug.Enroll`'s
+  failure handling.
 
   `ash_pki` has its own `AshPki.EnrollmentToken` for bootstrap
   certificates, scoped by serial or batch. This one is bound to a device
