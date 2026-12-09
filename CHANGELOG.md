@@ -6,6 +6,11 @@ the project adheres to semantic versioning.
 
 ## [Unreleased]
 
+### Dependencies
+- `ash ~> 3.40` (3.40.1 fixes CVE-2026-118894 and CVE-2026-141127, which
+  affect 3.39). The generated-app CI job runs on Postgres 19 with
+  `ash_postgres ~> 2.16`.
+
 ### Security
 - MQTT identity is bound to the certificate. The broker ACLs isolate
   devices by MQTT username (tenant id) and client id (device id), both

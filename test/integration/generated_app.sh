@@ -50,7 +50,7 @@ defmodule FleetHost.MixProject do
   defp deps do
     [
       {:soot_core, path: "$repo"},
-      {:ash_postgres, "~> 2.6"},
+      {:ash_postgres, "~> 2.16"},
       {:igniter, "~> 0.9"}
     ]
   end

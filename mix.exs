@@ -74,7 +74,7 @@ defmodule SootCore.MixProject do
 
   defp deps do
     [
-      {:ash, "~> 3.39"},
+      {:ash, "~> 3.40"},
       {:ash_state_machine, "~> 0.3"},
       {:ash_pki, github: "soot-iot/ash_pki", branch: "main"},
       {:plug, "~> 1.20"},
