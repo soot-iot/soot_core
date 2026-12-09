@@ -122,6 +122,31 @@ defmodule SootCore.DeviceTest do
 
     defp status(cert), do: Ash.get!(AshPki.Certificate, cert.id, authorize?: false).status
 
+    test "an admin of the device's tenant quarantines and unquarantines it", ctx do
+      admin = SootCore.Actors.admin(ctx.device.tenant_id)
+
+      assert {:ok, %{state: :quarantined} = device} =
+               SootCore.Device.quarantine(ctx.device, actor: admin)
+
+      assert {:ok, %{state: :operational}} = SootCore.Device.unquarantine(device, actor: admin)
+    end
+
+    test "an admin of another tenant, or a user without the admin role, changes nothing", ctx do
+      for actor <- [
+            SootCore.Actors.admin(Ash.UUID.generate()),
+            %{role: :viewer, tenant_id: ctx.device.tenant_id},
+            nil
+          ] do
+        assert {:error, %Ash.Error.Forbidden{}} =
+                 SootCore.Device.quarantine(ctx.device, actor: actor)
+
+        assert {:error, %Ash.Error.Forbidden{}} = SootCore.Device.retire(ctx.device, actor: actor)
+      end
+
+      assert Ash.get!(SootCore.Device, ctx.device.id, authorize?: false).state == :operational
+      assert status(ctx.operational) == :active
+    end
+
     test "revokes the bootstrap and the operational certificate", ctx do
       admin = SootCore.Actors.admin(ctx.device.tenant_id)
       assert {:ok, retired} = SootCore.Device.retire(ctx.device, actor: admin)
