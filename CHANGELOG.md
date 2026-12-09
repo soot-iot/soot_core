@@ -6,6 +6,20 @@ the project adheres to semantic versioning.
 
 ## [Unreleased]
 
+### Fixed
+- `Device.last_seen_at` was never written: the `touch` action existed
+  and nothing called it, so the attribute (and anything sorted by it,
+  such as the admin device table) stayed empty for a device that was
+  uploading. `SootCore.Plug.MTLS.Resolver` now stamps a resolved device
+  whose `last_seen_at` is empty or older than `:touch_after` seconds
+  (default 60, `false` to disable), as the `:mtls_resolver` system
+  actor. A failed stamp is logged and does not fail the request.
+
+### Tests
+- An admin of the device's tenant can quarantine and unquarantine it;
+  another tenant's admin and non-admins are refused every lifecycle
+  action.
+
 ### Dependencies
 - `ash ~> 3.40` (3.40.1 fixes CVE-2026-118894 and CVE-2026-141127, which
   affect 3.39). The generated-app CI job runs on Postgres 19 with

@@ -150,6 +150,11 @@ replace them, drop the fragment and write the whole block yourself.
   while it is still `:bootstrapped`. The devices of a tenant that is not
   `:active` (`Tenant.suspend`, `Tenant.archive`) do not resolve, so
   suspending a tenant cuts all of its devices off until `reactivate`.
+  It also keeps the device's `last_seen_at` current: a resolved device
+  whose stamp is empty or older than `:touch_after` seconds (default
+  60; `false` to turn it off) is stamped with the `touch` action, so the
+  attribute says when the device last presented its certificate, at the
+  cost of at most one extra write per device per interval.
   When nothing resolves the plug answers 403, or with
   `require_device: :assign_only` passes the connection on unassigned;
   the installer's `:device_mtls` pipeline uses the latter because

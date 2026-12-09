@@ -39,6 +39,15 @@ defmodule SootCore.Plug.MTLS.Resolver do
       serves `/enroll` or other routes that work without a device
       actor; each downstream plug then decides for itself.
 
+    * `:touch_after` — seconds (default 60), or `false`. A resolved
+      device whose `last_seen_at` is empty or older than this is
+      stamped with the current time (the Device `touch` action, as
+      `SootCore.Actors.system(:mtls_resolver)`), so `last_seen_at`
+      says when the device last presented its certificate, to within
+      this many seconds, at the cost of at most one extra write per
+      device per interval. `false` never writes. A failed write is
+      logged and does not fail the request.
+
   ## Lookup
 
   The certificate must be on file (`AshPki.Plug.MTLS` with
@@ -69,7 +78,11 @@ defmodule SootCore.Plug.MTLS.Resolver do
   import Plug.Conn
   require Ash.Query
 
+  require Logger
+
   alias AshPki.Plug.MTLS.Actor
+
+  @touch_after 60
 
   @impl true
   def init(opts), do: opts
@@ -82,6 +95,8 @@ defmodule SootCore.Plug.MTLS.Resolver do
     with {:ok, %Actor{certificate_id: cert_id}} <- fetch_actor(conn),
          true <- is_binary(cert_id) || {:error, :unknown_certificate},
          {:ok, device} <- load_device(device_module, cert_id) do
+      device = touch(device, Keyword.get(opts, :touch_after, @touch_after))
+
       conn
       |> assign(:actor, device)
       |> assign(:soot_core_device, device)
@@ -109,6 +124,33 @@ defmodule SootCore.Plug.MTLS.Resolver do
       {:error, _} = err -> err
     end
   end
+
+  # Keep `last_seen_at` current without writing on every request.
+  defp touch(device, seconds) when is_integer(seconds) and seconds >= 0 do
+    now = DateTime.utc_now()
+
+    if is_nil(device.last_seen_at) or DateTime.diff(now, device.last_seen_at) >= seconds do
+      device
+      |> Ash.Changeset.for_update(:touch, %{}, actor: SootCore.Actors.system(:mtls_resolver))
+      |> Ash.update()
+      |> case do
+        {:ok, touched} ->
+          %{device | last_seen_at: touched.last_seen_at}
+
+        {:error, error} ->
+          Logger.warning(
+            "soot_core: could not stamp last_seen_at of device #{device.id}: " <>
+              Exception.message(error)
+          )
+
+          device
+      end
+    else
+      device
+    end
+  end
+
+  defp touch(device, _disabled), do: device
 
   defp handle_failure(conn, _reason, :assign_only), do: conn
 

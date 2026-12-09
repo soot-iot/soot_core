@@ -45,6 +45,61 @@ defmodule SootCore.Plug.MTLS.ResolverTest do
     assert conn.assigns.actor.id == ctx.device.id
   end
 
+  describe "last_seen_at" do
+    defp stored(device), do: Ash.get!(SootCore.Device, device.id, authorize?: false)
+
+    test "resolving a device stamps it, and the assigned actor carries the stamp", ctx do
+      assert is_nil(stored(ctx.device).last_seen_at)
+      before = DateTime.utc_now()
+
+      conn = run(ctx.bootstrap_certificate.certificate_pem)
+
+      assert %DateTime{} = seen = stored(ctx.device).last_seen_at
+      assert DateTime.compare(seen, before) in [:gt, :eq]
+      assert conn.assigns.actor.last_seen_at == seen
+      assert conn.assigns.actor.tenant.status == :active
+    end
+
+    test "a device seen within the interval is not written again", ctx do
+      run(ctx.bootstrap_certificate.certificate_pem)
+      first = stored(ctx.device)
+
+      run(ctx.bootstrap_certificate.certificate_pem)
+      run(ctx.bootstrap_certificate.certificate_pem, touch_after: 3600)
+
+      assert stored(ctx.device).last_seen_at == first.last_seen_at
+      assert stored(ctx.device).updated_at == first.updated_at
+    end
+
+    test "a stamp older than the interval is renewed", ctx do
+      old = DateTime.add(DateTime.utc_now(), -120, :second)
+      Ash.Seed.update!(ctx.device, %{last_seen_at: old})
+
+      run(ctx.bootstrap_certificate.certificate_pem)
+
+      assert DateTime.compare(stored(ctx.device).last_seen_at, old) == :gt
+    end
+
+    test "touch_after: 0 stamps on every request, false never", ctx do
+      run(ctx.bootstrap_certificate.certificate_pem, touch_after: false)
+      assert is_nil(stored(ctx.device).last_seen_at)
+
+      run(ctx.bootstrap_certificate.certificate_pem, touch_after: 0)
+      first = stored(ctx.device).last_seen_at
+      Process.sleep(5)
+      run(ctx.bootstrap_certificate.certificate_pem, touch_after: 0)
+      assert DateTime.compare(stored(ctx.device).last_seen_at, first) == :gt
+    end
+
+    test "a certificate that resolves to no device stamps nothing", ctx do
+      {:ok, _} = SootCore.Device.quarantine(ctx.device, authorize?: false)
+      conn = run(ctx.bootstrap_certificate.certificate_pem)
+
+      assert conn.halted
+      assert is_nil(stored(ctx.device).last_seen_at)
+    end
+  end
+
   describe "tenant status" do
     setup ctx do
       {:ok, op_cert} =
