@@ -6,6 +6,13 @@ the project adheres to semantic versioning.
 
 ## [Unreleased]
 
+### Changed
+- The primary `:read` action of `Device` supports offset pagination
+  (countable, not required): a caller that passes `page:` gets a
+  page and can ask for the count, everyone else gets every row as
+  before. A table over the resource (`soot_admin`) now reads one page
+  instead of the whole fleet.
+
 ### Fixed
 - `Device.last_seen_at` was never written: the `touch` action existed
   and nothing called it, so the attribute (and anything sorted by it,

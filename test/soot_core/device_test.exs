@@ -87,6 +87,21 @@ defmodule SootCore.DeviceTest do
              SootCore.Device.get_by_serial(t1.id, "MISSING", authorize?: false)
   end
 
+  test "the primary read can be paged and counted, and need not be", %{tenant: t} do
+    for n <- 1..5 do
+      {:ok, _} = SootCore.Device.create_unprovisioned(t.id, "PAGE-#{n}", authorize?: false)
+    end
+
+    query = Ash.Query.sort(SootCore.Device, serial: :asc)
+
+    assert length(Ash.read!(query, authorize?: false)) == 5
+
+    page = Ash.read!(query, authorize?: false, page: [limit: 2, offset: 2, count: true])
+    assert Enum.map(page.results, & &1.serial) == ["PAGE-3", "PAGE-4"]
+    assert page.count == 5
+    assert page.more?
+  end
+
   test "for_tenant lists only the tenant's devices", %{tenant: t1} do
     %{tenant: t2} = Factories.fresh_tenant!("beta")
 
