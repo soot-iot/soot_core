@@ -37,7 +37,11 @@ defmodule SootCore.Resource.Device do
   `SootCore.Device.Lifecycle` fragment supplies both; a resource that
   wants a different state machine lists `AshStateMachine` in
   `extensions:` and declares its own `state_machine` block instead, which
-  must still allow those five transitions.
+  must still allow those five transitions. `unquarantine` moves a device
+  that has enrolled (it has an `operational_certificate_id`) to
+  `:operational` and one that has not to `:bootstrapped`, so its
+  transition needs both targets:
+  `transition :unquarantine, from: :quarantined, to: [:operational, :bootstrapped]`.
 
   Policies are not injected either: `SootCore.DefaultPolicies.Device` is
   the default set, see `SootCore.DefaultPolicies`.

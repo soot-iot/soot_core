@@ -314,6 +314,28 @@ check.(
   match?({:error, _}, device.unquarantine(quarantined, actor: SootCore.Actors.admin(globex.id)))
 )
 
+# A device quarantined before it enrolled goes back to :bootstrapped (it
+# has no operational certificate and must still be able to enroll); one
+# that had enrolled goes back to :operational.
+acme_admin = SootCore.Actors.admin(acme.id)
+d5_quarantined = device.quarantine!(reload.(d5.device), actor: acme_admin)
+d5_released = device.unquarantine!(d5_quarantined, actor: acme_admin)
+
+check.(
+  "unquarantine returns a device that never enrolled to :bootstrapped",
+  d5_quarantined.state == :quarantined and d5_released.state == :bootstrapped and
+    is_nil(d5_released.operational_certificate_id)
+)
+
+d3_quarantined = device.quarantine!(reload.(d3.device), actor: acme_admin)
+d3_released = device.unquarantine!(d3_quarantined, actor: acme_admin)
+
+check.(
+  "unquarantine returns an enrolled device to :operational",
+  d3_quarantined.state == :quarantined and d3_released.state == :operational and
+    d3_released.operational_certificate_id == d3_quarantined.operational_certificate_id
+)
+
 # -- what the enroll response and the certificate say -------------------------
 {:ok, enrolled_leaf} = X509.Certificate.from_pem(body_d1["certificate_pem"])
 identity_uri = "urn:soot:tenant:#{acme.id}:device:#{d1.device.id}"

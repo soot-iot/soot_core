@@ -53,6 +53,32 @@ defmodule SootCore.Resource.Device.Changes do
     end
   end
 
+  defmodule ReturnFromQuarantine do
+    @moduledoc """
+    Moves a quarantined device back to the state it was quarantined in.
+    Used by `unquarantine`.
+
+    A device can be quarantined from `:operational` or from
+    `:bootstrapped`. Which one it was is read from the row:
+    `operational_certificate_id` is written only by `enroll`, in the same
+    write that moves the device to `:operational`, and is never cleared.
+    A device that has it has enrolled and returns to `:operational`; one
+    without it has not, and returns to `:bootstrapped`, where it can
+    still enroll.
+    """
+    use Ash.Resource.Change
+
+    @impl true
+    def change(changeset, _opts, _context) do
+      AshStateMachine.transition_state(changeset, target(changeset.data))
+    end
+
+    @doc "The state `unquarantine` moves this device to."
+    @spec target(Ash.Resource.Record.t()) :: :operational | :bootstrapped
+    def target(%{operational_certificate_id: nil}), do: :bootstrapped
+    def target(%{operational_certificate_id: _}), do: :operational
+  end
+
   defmodule RevokeCertificates do
     @moduledoc """
     Revokes the device's bootstrap and operational certificates before

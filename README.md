@@ -44,12 +44,17 @@ on `Ash.DataLayer.Ets` with a default set of policies.
   batch takes devices.
 * `SootCore.Device` — the unit. Drives the state machine:
 
-      unprovisioned → bootstrapped → operational ⇄ quarantined
-                                          ↓
-                                       retired
+      unprovisioned → bootstrapped → operational
+                           ⇅              ⇅
+                           └─ quarantined ─┘
 
+  A `bootstrapped` or `operational` device can be quarantined.
   `quarantine` leaves the certificates valid and relies on the policies
-  refusing the device; `retire` revokes them.
+  refusing the device. `unquarantine` returns the device to the state it
+  was quarantined in: `operational` if it has enrolled (it has an
+  `operational_certificate_id`), `bootstrapped` if it has not, so that
+  it can still enroll. `retire` (from any of the three) revokes the
+  certificates and is final.
 
 * `SootCore.DeviceShadow` — durable backing for the device shadow
   (`desired` / `reported` maps; version counter; `last_reported_at`).

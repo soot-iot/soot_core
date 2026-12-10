@@ -14,6 +14,16 @@ the project adheres to semantic versioning.
   instead of the whole fleet.
 
 ### Fixed
+- `unquarantine` always moved a device to `:operational`. A device
+  quarantined before it had enrolled (`:bootstrapped`) came back as
+  `:operational` without an operational certificate and could no longer
+  enroll. It now returns to the state it was quarantined in:
+  `:operational` if the device has an `operational_certificate_id`
+  (written only by `enroll`), `:bootstrapped` otherwise. The transition
+  in `SootCore.Device.Lifecycle` is `from: :quarantined, to:
+  [:operational, :bootstrapped]`; an app generated earlier takes the
+  fragment from the library and needs no change or migration. A resource
+  with its own `state_machine` block has to allow both targets.
 - `Device.last_seen_at` was never written: the `touch` action existed
   and nothing called it, so the attribute (and anything sorted by it,
   such as the admin device table) stayed empty for a device that was

@@ -196,13 +196,12 @@ defmodule SootCore.Resource.Device.Transformers.Inject do
            ),
          {:ok, dsl_state} <-
            Builder.add_new_action(dsl_state, :update, :unquarantine,
+             description:
+               "Leave :quarantined for the state the device was quarantined in: " <>
+                 ":operational if it has enrolled, :bootstrapped if it has not.",
              accept: [],
              require_atomic?: false,
-             changes: [
-               Builder.build_action_change(
-                 {AshStateMachine.BuiltinChanges.TransitionState, target: :operational}
-               )
-             ]
+             changes: [Builder.build_action_change(Changes.ReturnFromQuarantine)]
            ),
          {:ok, dsl_state} <-
            Builder.add_new_action(dsl_state, :update, :retire,

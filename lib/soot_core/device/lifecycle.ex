@@ -2,12 +2,15 @@ defmodule SootCore.Device.Lifecycle do
   @moduledoc """
   The device state machine, as a `Spark.Dsl.Fragment`:
 
-      unprovisioned → bootstrapped → operational ⇄ quarantined
-                                          ↓
-                                       retired
+      unprovisioned → bootstrapped → operational
+                           ⇅              ⇅
+                           └─ quarantined ─┘
 
-  (`bootstrapped` and `quarantined` devices can also be retired, and a
-  `bootstrapped` device can be quarantined.)
+  A `bootstrapped` or an `operational` device can be quarantined, and
+  `unquarantine` returns it to the state it came from: `operational` if
+  it has enrolled (it has an `operational_certificate_id`),
+  `bootstrapped` if it has not, so that it can still enroll. Devices in
+  any of these three states can be retired; `retired` is final.
 
   The lifecycle actions injected by `SootCore.Resource.Device`
   (`bootstrap`, `enroll`, `quarantine`, `unquarantine`, `retire`) rely on
@@ -36,7 +39,7 @@ defmodule SootCore.Device.Lifecycle do
       transition :bootstrap, from: :unprovisioned, to: :bootstrapped
       transition :enroll, from: :bootstrapped, to: :operational
       transition :quarantine, from: [:operational, :bootstrapped], to: :quarantined
-      transition :unquarantine, from: :quarantined, to: :operational
+      transition :unquarantine, from: :quarantined, to: [:operational, :bootstrapped]
       transition :retire, from: [:operational, :quarantined, :bootstrapped], to: :retired
     end
   end
